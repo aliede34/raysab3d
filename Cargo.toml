@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/raysab3d-core",
+    "crates/raysab3d-fb",
+    "crates/raysab3d-x11",
+]

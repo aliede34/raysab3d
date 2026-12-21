@@ -1,0 +1,8 @@
+[package]
+name = "raysab3d-core"
+version = "0.1.0"
+edition = "2021"
+description = "no_std + alloc 3D spatial desktop compositor, immediate-mode UI, and software rasterizer"
+
+[dependencies]
+libm = "0.2"
