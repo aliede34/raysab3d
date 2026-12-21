@@ -2,8 +2,8 @@ use raysab3d_core::{
     build_font_atlas_rgba8, build_hd_font_atlas_rgba8, glyph_uv, hd_glyph_uv,
     rasterize_glyph_16x16, Camera3D, DrawCmd, DrawList3D, FontMetrics, InputEvent, KeyCode, Mat4,
     Modifiers, MouseButton, Quat, Ray, Renderer, Scene, SoftwareRenderer, TextureFormat, TextureId,
-    Transform3D, UiContext, UiTheme, Vec2, Vec3, Vertex3D, Window3D, FONT_ATLAS_HEIGHT,
-    FONT_ATLAS_WIDTH, HD_FONT_ATLAS_HEIGHT, HD_FONT_ATLAS_WIDTH, WHITE_UV,
+    Transform3D, Toast, ToastLevel, ToastManager, UiContext, UiTheme, Vec2, Vec3, Vertex3D, Window3D,
+    FONT_ATLAS_HEIGHT, FONT_ATLAS_WIDTH, HD_FONT_ATLAS_HEIGHT, HD_FONT_ATLAS_WIDTH, WHITE_UV,
 };
 
 #[test]
@@ -454,4 +454,140 @@ fn camera_orbit_pan_and_window_z_push() {
     let z_after = scene.get_window(win).unwrap().transform.position.z;
     assert!(z_after > z_before + 0.1);
 }
+
+#[test]
+fn spatial_window_layouts_arc_tile_and_cascade() {
+    let mut scene = Scene::new(Camera3D::default());
+    let w1 = scene.add_window(Window3D::new("W1", Transform3D::default(), Vec2::new(300.0, 200.0)));
+    let w2 = scene.add_window(Window3D::new("W2", Transform3D::default(), Vec2::new(300.0, 200.0)));
+    let w3 = scene.add_window(Window3D::new("W3", Transform3D::default(), Vec2::new(300.0, 200.0)));
+    let w4 = scene.add_window(Window3D::new("W4", Transform3D::default(), Vec2::new(300.0, 200.0)));
+    let w_min = scene.add_window(Window3D::new(
+        "Min",
+        Transform3D::from_position(Vec3::new(9.0, 9.0, 9.0)),
+        Vec2::new(300.0, 200.0),
+    ));
+    scene.toggle_minimize(w_min);
+
+    // 1. arrange_arc_3d
+    scene.arrange_arc_3d(2.5, 1.2);
+    let cam_xz = Vec3::new(scene.camera.position.x, 0.0, scene.camera.position.z);
+    for id in [w1, w2, w3, w4] {
+        let win = scene.get_window(id).unwrap();
+        let dist = (win.transform.position - cam_xz).length();
+        assert!((dist - 2.5).abs() < 1e-4, "expected arc radius 2.5, got {}", dist);
+        let to_cam = (cam_xz - win.transform.position).normalize_or_zero();
+        assert!(
+            win.transform.normal().dot(to_cam) > 0.99,
+            "window normal should face camera"
+        );
+    }
+    assert!(scene.get_window(w1).unwrap().transform.position.x < scene.get_window(w4).unwrap().transform.position.x);
+    assert_eq!(scene.get_window(w_min).unwrap().transform.position, Vec3::new(9.0, 9.0, 9.0));
+
+    // 2. tile_windows (4 visible windows -> 2x2 grid)
+    scene.tile_windows();
+    let p1 = scene.get_window(w1).unwrap().transform.position;
+    let p2 = scene.get_window(w2).unwrap().transform.position;
+    let p3 = scene.get_window(w3).unwrap().transform.position;
+    let p4 = scene.get_window(w4).unwrap().transform.position;
+    assert!(p1.x < p2.x);
+    assert!((p1.y - p2.y).abs() < 1e-4);
+    assert!(p1.y > p3.y);
+    assert!(p3.x < p4.x);
+    assert!((p3.y - p4.y).abs() < 1e-4);
+
+    // 3. cascade_windows (stepped X, Y, Z and increasing z_bias)
+    scene.cascade_windows();
+    let c1 = scene.get_window(w1).unwrap();
+    let c2 = scene.get_window(w2).unwrap();
+    let c3 = scene.get_window(w3).unwrap();
+    assert!(c2.transform.position.x > c1.transform.position.x);
+    assert!(c2.transform.position.y < c1.transform.position.y);
+    assert!(c2.transform.position.z > c1.transform.position.z);
+    assert!(c3.z_bias > c2.z_bias && c2.z_bias > c1.z_bias);
+}
+
+#[test]
+fn toast_manager_and_render_toasts() {
+    let mut toasts = ToastManager::new();
+    assert!(toasts.active().is_empty());
+
+    toasts.push("Info msg", ToastLevel::Info, 2.0);
+    toasts.push("Saved!", ToastLevel::Success, 1.0);
+    toasts.push("Low mem", ToastLevel::Warn, 3.0);
+    assert_eq!(toasts.active().len(), 3);
+    assert_eq!(
+        toasts.active()[0],
+        Toast {
+            message: "Info msg".into(),
+            level: ToastLevel::Info,
+            remaining_sec: 2.0,
+        }
+    );
+
+    toasts.update(1.25);
+    assert_eq!(toasts.active().len(), 2);
+    assert_eq!(toasts.active()[0].level, ToastLevel::Info);
+    assert_eq!(toasts.active()[1].level, ToastLevel::Warn);
+
+    let mut ui = UiContext::new(Vec2::new(400.0, 300.0), None, false, false, UiTheme::default());
+    ui.render_toasts(&toasts);
+    assert!(!ui.draw_list.quads.is_empty());
+
+    toasts.update(2.0);
+    assert!(toasts.active().is_empty());
+}
+
+#[test]
+fn ui_progress_bar_tooltip_and_text_area() {
+    let theme = UiTheme::default();
+
+    // 1. progress_bar + tooltip when hovered
+    let mut ui = UiContext::new(
+        Vec2::new(320.0, 240.0),
+        Some(Vec2::new(40.0, 18.0)),
+        false,
+        false,
+        theme,
+    );
+    ui.progress_bar(1.5, "75%");
+    let quads_after_bar = ui.draw_list.quads.len();
+    assert!(quads_after_bar > 2);
+    ui.tooltip("Download progress");
+    assert!(ui.draw_list.quads.len() > quads_after_bar);
+
+    // Tooltip should not draw when previous widget is not hovered
+    let mut ui_no_hover = UiContext::new(
+        Vec2::new(320.0, 240.0),
+        Some(Vec2::new(300.0, 220.0)),
+        false,
+        false,
+        theme,
+    );
+    ui_no_hover.progress_bar(-0.2, "0%");
+    let q_before_tip = ui_no_hover.draw_list.quads.len();
+    ui_no_hover.tooltip("Hidden");
+    assert_eq!(ui_no_hover.draw_list.quads.len(), q_before_tip);
+
+    // 2. text_area: Char, Space, Enter, Backspace, clipped inside rect
+    let mut text = String::from("Hi");
+    let mut active = true;
+    let mut ui_ta = UiContext::new(Vec2::new(320.0, 240.0), None, false, false, theme);
+    ui_ta.set_input_extras(
+        Vec2::ZERO,
+        &['!'],
+        &[KeyCode::Space, KeyCode::Enter],
+        true,
+    );
+    assert!(ui_ta.text_area(100.0, &mut text, &mut active));
+    assert_eq!(text, "Hi! \n");
+    assert!(ui_ta.draw_list.quads.iter().any(|q| q.clip_rect.is_some()));
+
+    let mut ui_bs = UiContext::new(Vec2::new(320.0, 240.0), None, false, false, theme);
+    ui_bs.set_input_extras(Vec2::ZERO, &[], &[KeyCode::Backspace], true);
+    assert!(ui_bs.text_area(100.0, &mut text, &mut active));
+    assert_eq!(text, "Hi! ");
+}
+
 

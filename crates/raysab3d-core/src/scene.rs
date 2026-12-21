@@ -379,6 +379,146 @@ impl Scene {
         self.windows.iter_mut().find(|w| w.id == id)
     }
 
+    /// Arranges all visible, non-minimized windows in a curved 3D arc facing the camera.
+    pub fn arrange_arc_3d(&mut self, radius: f32, arc_radians: f32) {
+        let indices: Vec<usize> = self
+            .windows
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| {
+                w.flags.contains(WindowFlags::VISIBLE) && !w.flags.contains(WindowFlags::MINIMIZED)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let count = indices.len();
+        if count == 0 {
+            return;
+        }
+
+        let r = radius.max(0.5);
+        let mut forward = self.camera.target - self.camera.position;
+        forward.y = 0.0;
+        let forward_xz = if forward.length_squared() > 1e-6 {
+            forward.normalize_or_zero()
+        } else {
+            Vec3::new(0.0, 0.0, -1.0)
+        };
+        let right_xz = forward_xz.cross(Vec3::Y).normalize_or_zero();
+        let arc_center = Vec3::new(self.camera.position.x, self.camera.target.y, self.camera.position.z);
+
+        for (slot, &idx) in indices.iter().enumerate() {
+            let t = if count == 1 {
+                0.0
+            } else {
+                slot as f32 / (count - 1) as f32 - 0.5
+            };
+            let angle = t * arc_radians;
+            let dir = (forward_xz * libm::cosf(angle) + right_xz * libm::sinf(angle)).normalize_or_zero();
+            let pos = arc_center + dir * r;
+            let yaw = libm::atan2f(-dir.x, -dir.z);
+            let w = &mut self.windows[idx];
+            w.transform.position = pos;
+            w.transform.rotation = Quat::from_axis_angle(Vec3::Y, yaw);
+            w.z_bias = 0.0;
+        }
+    }
+
+    /// Arranges all visible, non-minimized windows in a clean 3D grid facing the camera.
+    pub fn tile_windows(&mut self) {
+        let indices: Vec<usize> = self
+            .windows
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| {
+                w.flags.contains(WindowFlags::VISIBLE) && !w.flags.contains(WindowFlags::MINIMIZED)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let count = indices.len();
+        if count == 0 {
+            return;
+        }
+
+        let cols = (libm::ceilf(libm::sqrtf(count as f32)) as usize).max(1);
+        let rows = count.div_ceil(cols);
+
+        let mut max_w = 0.5f32;
+        let mut max_h = 0.5f32;
+        for &idx in &indices {
+            let half = self.windows[idx].world_half_size();
+            max_w = max_w.max(half.x * 2.0);
+            max_h = max_h.max(half.y * 2.0);
+        }
+        let cell_w = max_w + 0.25;
+        let cell_h = max_h + 0.25;
+
+        let mut forward = self.camera.target - self.camera.position;
+        forward.y = 0.0;
+        let forward_xz = if forward.length_squared() > 1e-6 {
+            forward.normalize_or_zero()
+        } else {
+            Vec3::new(0.0, 0.0, -1.0)
+        };
+        let right = forward_xz.cross(Vec3::Y).normalize_or_zero();
+        let yaw = libm::atan2f(-forward_xz.x, -forward_xz.z);
+        let rot = Quat::from_axis_angle(Vec3::Y, yaw);
+
+        for (slot, &idx) in indices.iter().enumerate() {
+            let col = slot % cols;
+            let row = slot / cols;
+            let ox = (col as f32 - (cols as f32 - 1.0) * 0.5) * cell_w;
+            let oy = ((rows as f32 - 1.0) * 0.5 - row as f32) * cell_h;
+            let w = &mut self.windows[idx];
+            w.transform.position = self.camera.target + right * ox + Vec3::Y * oy;
+            w.transform.rotation = rot;
+            w.z_bias = 0.0;
+        }
+    }
+
+    /// Arranges all visible, non-minimized windows in a stepped 3D cascade.
+    pub fn cascade_windows(&mut self) {
+        let indices: Vec<usize> = self
+            .windows
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| {
+                w.flags.contains(WindowFlags::VISIBLE) && !w.flags.contains(WindowFlags::MINIMIZED)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let count = indices.len();
+        if count == 0 {
+            return;
+        }
+
+        let mut forward = self.camera.target - self.camera.position;
+        forward.y = 0.0;
+        let forward_xz = if forward.length_squared() > 1e-6 {
+            forward.normalize_or_zero()
+        } else {
+            Vec3::new(0.0, 0.0, -1.0)
+        };
+        let right = forward_xz.cross(Vec3::Y).normalize_or_zero();
+        let toward_cam = -forward_xz;
+        let yaw = libm::atan2f(-forward_xz.x, -forward_xz.z);
+        let rot = Quat::from_axis_angle(Vec3::Y, yaw);
+
+        let step_x = 0.35;
+        let step_y = -0.25;
+        let step_z = 0.25;
+
+        for (slot, &idx) in indices.iter().enumerate() {
+            let offset = slot as f32 - (count as f32 - 1.0) * 0.5;
+            let w = &mut self.windows[idx];
+            w.transform.position = self.camera.target
+                + right * (offset * step_x)
+                + Vec3::Y * (offset * step_y)
+                + toward_cam * (offset * step_z);
+            w.transform.rotation = rot;
+            w.z_bias = slot as f32 * 0.01;
+        }
+    }
+
     pub fn raycast_windows(&self, ray: &Ray) -> Option<(WindowId, RayHit)> {
         let mut best: Option<(WindowId, RayHit, f32)> = None;
         for w in &self.windows {

@@ -321,6 +321,52 @@ impl DrawList2D {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastLevel {
+    Info,
+    Success,
+    Warn,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Toast {
+    pub message: String,
+    pub level: ToastLevel,
+    pub remaining_sec: f32,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ToastManager {
+    toasts: Vec<Toast>,
+}
+
+impl ToastManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&mut self, msg: impl Into<String>, level: ToastLevel, duration_sec: f32) {
+        self.toasts.push(Toast {
+            message: msg.into(),
+            level,
+            remaining_sec: duration_sec.max(0.0),
+        });
+    }
+
+    pub fn update(&mut self, dt: f32) {
+        if dt > 0.0 {
+            for t in &mut self.toasts {
+                t.remaining_sec -= dt;
+            }
+        }
+        self.toasts.retain(|t| t.remaining_sec > 0.0);
+    }
+
+    pub fn active(&self) -> &[Toast] {
+        &self.toasts
+    }
+}
+
 pub struct UiContext {
     pub size: Vec2,
     pub theme: UiTheme,
@@ -339,6 +385,7 @@ pub struct UiContext {
     row_max_height: f32,
     layer: u16,
     clip_stack: Vec<Rect>,
+    last_widget_rect: Option<Rect>,
 }
 
 impl UiContext {
@@ -369,6 +416,7 @@ impl UiContext {
             row_max_height: 0.0,
             layer: 1,
             clip_stack: Vec::new(),
+            last_widget_rect: None,
         }
     }
 
@@ -552,6 +600,7 @@ impl UiContext {
         } else {
             self.cursor.y += h + self.theme.spacing;
         }
+        self.last_widget_rect = Some(rect);
         rect
     }
 
@@ -1328,6 +1377,316 @@ impl UiContext {
         self.cursor.y = end_y + self.theme.spacing;
         self.max_width = prev_max_w;
         self.layer = prev_layer;
+    }
+
+    /// Progress bar widget with clamped `0.0..=1.0` fill and optional centered label.
+    pub fn progress_bar(&mut self, fraction: f32, label: &str) {
+        let frac = fraction.clamp(0.0, 1.0);
+        let char_w = 8.0 * self.theme.font_scale;
+        let char_h = 8.0 * self.theme.font_scale;
+        let h = char_h + 10.0;
+        let w = self.max_width.max(40.0);
+        let rect = self.alloc_rect(w, h);
+        let clip = self.current_clip();
+        let r = self.theme.corner_radius.min(h * 0.35);
+
+        self.draw_list
+            .push_rounded_rect_clipped(rect, self.theme.slider_track, r, self.layer, clip);
+
+        if frac > 0.0 {
+            let fill_rect = Rect::new(rect.x, rect.y, rect.w * frac, rect.h);
+            self.push_clip(rect);
+            self.draw_list.push_rounded_rect_clipped(
+                fill_rect,
+                self.theme.slider_fill,
+                r,
+                self.layer + 1,
+                self.current_clip(),
+            );
+            self.pop_clip();
+        }
+
+        self.draw_list.push_rounded_border_clipped(
+            rect,
+            self.theme.window_border,
+            1.0,
+            r,
+            self.layer + 1,
+            clip,
+        );
+
+        if !label.is_empty() {
+            let text_w = label.chars().count() as f32 * char_w;
+            let tx = (rect.x + (rect.w - text_w) * 0.5).max(rect.x + 4.0);
+            let ty = rect.y + (rect.h - char_h) * 0.5;
+            self.push_clip(rect);
+            self.draw_list.push_text_clipped(
+                tx,
+                ty,
+                self.theme.font_scale,
+                label,
+                self.theme.text,
+                self.layer + 2,
+                self.current_clip(),
+            );
+            self.pop_clip();
+        }
+    }
+
+    /// Shows a floating tooltip if the previously allocated widget region is hovered.
+    pub fn tooltip(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let Some(prev_rect) = self.last_widget_rect else {
+            return;
+        };
+        if !self.is_hovered(prev_rect) {
+            return;
+        }
+
+        let char_w = 8.0 * self.theme.font_scale;
+        let char_h = 8.0 * self.theme.font_scale;
+        let box_w = (text.chars().count() as f32 * char_w + 16.0).min((self.size.x - 8.0).max(40.0));
+        let box_h = char_h + 10.0;
+        let anchor = self
+            .pointer_pos
+            .unwrap_or(Vec2::new(prev_rect.x, prev_rect.y + prev_rect.h));
+        let max_x = (self.size.x - box_w - 4.0).max(4.0);
+        let max_y = (self.size.y - box_h - 4.0).max(4.0);
+        let bx = (anchor.x + 12.0).clamp(4.0, max_x);
+        let by = (anchor.y + 16.0).clamp(4.0, max_y);
+        let tip_rect = Rect::new(bx, by, box_w, box_h);
+        let r = self.theme.corner_radius.min(box_h * 0.35);
+        let tip_layer = self.layer + 25;
+
+        self.draw_list.push_rounded_rect_clipped(
+            Rect::new(bx + 2.0, by + 3.0, box_w, box_h),
+            self.theme.shadow_color,
+            r,
+            tip_layer,
+            None,
+        );
+        self.draw_list.push_rounded_rect_clipped(
+            tip_rect,
+            self.theme.panel_bg,
+            r,
+            tip_layer,
+            None,
+        );
+        self.draw_list.push_rounded_border_clipped(
+            tip_rect,
+            self.theme.accent,
+            1.0,
+            r,
+            tip_layer + 1,
+            None,
+        );
+        self.draw_list.push_text_clipped(
+            bx + 8.0,
+            by + (box_h - char_h) * 0.5,
+            self.theme.font_scale,
+            text,
+            self.theme.text,
+            tip_layer + 2,
+            Some(tip_rect),
+        );
+    }
+
+    /// Multi-line text editor with line numbers, clipped inside its rect.
+    /// Returns `true` if `text` was modified during this frame.
+    pub fn text_area(&mut self, height: f32, text: &mut String, active: &mut bool) -> bool {
+        let char_w = 8.0 * self.theme.font_scale;
+        let char_h = 8.0 * self.theme.font_scale;
+        let line_h = char_h + 4.0;
+        let w = self.max_width.max(80.0);
+        let h = height.max(line_h + 12.0);
+        let rect = self.alloc_rect(w, h);
+
+        let hovered = self.is_hovered(rect);
+        if self.pointer_just_pressed {
+            *active = hovered;
+        }
+        if !self.window_focused {
+            *active = false;
+        }
+
+        let mut changed = false;
+        if *active {
+            for &ch in &self.typed_chars {
+                if !ch.is_control() {
+                    text.push(ch);
+                    changed = true;
+                }
+            }
+            for &key in &self.pressed_keys {
+                match key {
+                    KeyCode::Backspace => {
+                        if text.pop().is_some() {
+                            changed = true;
+                        }
+                    }
+                    KeyCode::Enter => {
+                        text.push('\n');
+                        changed = true;
+                    }
+                    KeyCode::Space if !self.typed_chars.contains(&' ') => {
+                        text.push(' ');
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let clip = self.current_clip();
+        let border_col = if *active {
+            self.theme.input_focused_border
+        } else {
+            self.theme.input_border
+        };
+        self.draw_list
+            .push_solid_clipped(rect, border_col, self.layer, clip);
+        let inner = Rect::new(
+            rect.x + 1.5,
+            rect.y + 1.5,
+            (rect.w - 3.0).max(0.0),
+            (rect.h - 3.0).max(0.0),
+        );
+        self.draw_list
+            .push_solid_clipped(inner, self.theme.input_bg, self.layer + 1, clip);
+
+        self.push_clip(inner);
+        let inner_clip = self.current_clip();
+
+        let line_count = text.split('\n').count().max(1);
+        let digits = if line_count >= 100 {
+            3
+        } else if line_count >= 10 {
+            2
+        } else {
+            1
+        };
+        let gutter_w = digits as f32 * char_w + 10.0;
+        self.draw_list.push_solid_clipped(
+            Rect::new(inner.x, inner.y, gutter_w, inner.h),
+            [26, 30, 42, 255],
+            self.layer + 1,
+            inner_clip,
+        );
+        self.draw_list.push_solid_clipped(
+            Rect::new(inner.x + gutter_w, inner.y, 1.0, inner.h),
+            self.theme.separator,
+            self.layer + 1,
+            inner_clip,
+        );
+
+        let text_x = inner.x + gutter_w + 6.0;
+        for (line_idx, line) in text.split('\n').enumerate() {
+            let ly = inner.y + 4.0 + line_idx as f32 * line_h;
+            let num_str = format!("{}", line_idx + 1);
+            self.draw_list.push_text_clipped(
+                inner.x + 4.0,
+                ly,
+                self.theme.font_scale,
+                &num_str,
+                [120, 132, 156, 255],
+                self.layer + 2,
+                inner_clip,
+            );
+            self.draw_list.push_text_clipped(
+                text_x,
+                ly,
+                self.theme.font_scale,
+                line,
+                self.theme.text,
+                self.layer + 2,
+                inner_clip,
+            );
+            if *active && line_idx + 1 == line_count {
+                let caret_x = text_x + line.chars().count() as f32 * char_w;
+                self.draw_list.push_solid_clipped(
+                    Rect::new(caret_x, ly - 1.0, 2.0, char_h + 2.0),
+                    self.theme.accent,
+                    self.layer + 3,
+                    inner_clip,
+                );
+            }
+        }
+
+        self.pop_clip();
+        changed
+    }
+
+    /// Renders active notification toasts as floating cards in the bottom-right corner.
+    pub fn render_toasts(&mut self, toasts: &ToastManager) {
+        let active = toasts.active();
+        if active.is_empty() {
+            return;
+        }
+        let char_w = 8.0 * self.theme.font_scale;
+        let char_h = 8.0 * self.theme.font_scale;
+        let toast_layer = self.layer + 30;
+        let mut y = self.size.y - 12.0;
+
+        for toast in active.iter().rev() {
+            let text_w = toast.message.chars().count() as f32 * char_w;
+            let box_w = (text_w + 26.0).clamp(120.0, (self.size.x - 16.0).max(120.0));
+            let box_h = char_h + 14.0;
+            let box_x = (self.size.x - box_w - 12.0).max(4.0);
+            let box_y = (y - box_h).max(4.0);
+            let toast_rect = Rect::new(box_x, box_y, box_w, box_h);
+            let r = self.theme.corner_radius.min(box_h * 0.35);
+
+            let accent = match toast.level {
+                ToastLevel::Info => self.theme.accent,
+                ToastLevel::Success => [72, 199, 116, 255],
+                ToastLevel::Warn => [245, 166, 35, 255],
+            };
+
+            self.draw_list.push_rounded_rect_clipped(
+                Rect::new(box_x + 2.0, box_y + 3.0, box_w, box_h),
+                self.theme.shadow_color,
+                r,
+                toast_layer,
+                None,
+            );
+            self.draw_list.push_rounded_rect_clipped(
+                toast_rect,
+                self.theme.panel_bg,
+                r,
+                toast_layer,
+                None,
+            );
+            self.draw_list.push_rounded_border_clipped(
+                toast_rect,
+                accent,
+                1.0,
+                r,
+                toast_layer + 1,
+                None,
+            );
+            self.draw_list.push_solid_clipped(
+                Rect::new(box_x + 2.0, box_y + 3.0, 4.0, (box_h - 6.0).max(2.0)),
+                accent,
+                toast_layer + 2,
+                None,
+            );
+            self.draw_list.push_text_clipped(
+                box_x + 12.0,
+                box_y + (box_h - char_h) * 0.5,
+                self.theme.font_scale,
+                &toast.message,
+                self.theme.text,
+                toast_layer + 2,
+                Some(toast_rect),
+            );
+
+            y = box_y - 6.0;
+            if y < 8.0 {
+                break;
+            }
+        }
     }
 }
 
