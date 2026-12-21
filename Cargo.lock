@@ -124,6 +124,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "raysab3d-win32"
+version = "0.1.0"
+dependencies = [
+ "glow",
+ "raysab3d-core",
+]
+
+[[package]]
 name = "raysab3d-x11"
 version = "0.1.0"
 dependencies = [

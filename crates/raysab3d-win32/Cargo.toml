@@ -1,0 +1,15 @@
+[package]
+name = "raysab3d-win32"
+version = "0.1.0"
+edition = "2021"
+description = "Windows (Win32 + WGL OpenGL 3.3 Core) backend for raysab3d"
+
+[dependencies]
+raysab3d-core = { path = "../raysab3d-core" }
+
+[target.'cfg(windows)'.dependencies]
+glow = "0.14"
+
+[[example]]
+name = "windows_desktop"
+path = "../../examples/windows_desktop.rs"
