@@ -372,11 +372,17 @@ impl X11App {
                             modifiers,
                         });
 
-                        if pressed && len > 0 {
-                            if let Ok(s) = std::str::from_utf8(&buf[..len as usize]) {
-                                for ch in s.chars() {
-                                    if !ch.is_control() {
-                                        events.push(InputEvent::Char(ch));
+                        if pressed {
+                            if let Some(ch) = keysym_to_char(ks as u32) {
+                                if !ch.is_control() {
+                                    events.push(InputEvent::Char(ch));
+                                }
+                            } else if len > 0 {
+                                if let Ok(s) = std::str::from_utf8(&buf[..len as usize]) {
+                                    for ch in s.chars() {
+                                        if !ch.is_control() {
+                                            events.push(InputEvent::Char(ch));
+                                        }
                                     }
                                 }
                             }
@@ -432,6 +438,22 @@ fn translate_keysym(ks: u32) -> KeyCode {
     }
 }
 
+pub fn keysym_to_char(ks: u32) -> Option<char> {
+    match ks {
+        0x0020..=0x007e | 0x00a0..=0x00ff => char::from_u32(ks),
+        // Turkish X11 keysyms (Latin-5 / ISO-8859-9)
+        0x02bb => Some('ğ'),
+        0x02ab => Some('Ğ'),
+        0x02b9 => Some('ı'),
+        0x02a9 => Some('İ'),
+        0x01ba => Some('ş'),
+        0x01aa => Some('Ş'),
+        // Direct Unicode keysym (0x0100_0000 | codepoint)
+        0x0100_0000..=0x0110_ffff => char::from_u32(ks - 0x0100_0000),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,5 +482,17 @@ mod tests {
         assert_eq!(translate_keysym(keysym::XK_Down), KeyCode::Down);
         assert_eq!(translate_keysym(b'a' as u32), KeyCode::Char('a'));
         assert_eq!(translate_keysym(0xFFFF_FFFF), KeyCode::Unknown);
+    }
+
+    #[test]
+    fn test_keysym_to_char_turkish() {
+        assert_eq!(keysym_to_char(0x02bb), Some('ğ'));
+        assert_eq!(keysym_to_char(0x02ab), Some('Ğ'));
+        assert_eq!(keysym_to_char(0x02b9), Some('ı'));
+        assert_eq!(keysym_to_char(0x02a9), Some('İ'));
+        assert_eq!(keysym_to_char(0x01ba), Some('ş'));
+        assert_eq!(keysym_to_char(0x01aa), Some('Ş'));
+        assert_eq!(keysym_to_char(0x00e7), Some('ç'));
+        assert_eq!(keysym_to_char(0x0100_011f), Some('ğ'));
     }
 }

@@ -789,6 +789,7 @@ impl UiContext {
         let start_y = self.cursor.y;
         let panel_x = self.origin_x;
         let panel_w = self.max_width;
+        let pushed_bg = panel_w > 0.0;
         let bg_idx = self.draw_list.quads.len();
         self.draw_list.push_solid_clipped(
             Rect::new(panel_x, start_y, panel_w, 1.0),
@@ -813,7 +814,9 @@ impl UiContext {
         f(self);
 
         let end_y = self.cursor.y + 4.0;
-        self.draw_list.quads[bg_idx].rect.h = (end_y - start_y).max(0.0);
+        if pushed_bg && bg_idx < self.draw_list.quads.len() {
+            self.draw_list.quads[bg_idx].rect.h = (end_y - start_y).max(0.0);
+        }
 
         self.origin_x = prev_origin_x;
         self.cursor.x = prev_origin_x;

@@ -350,21 +350,21 @@ impl Scene {
     }
 
     pub fn raycast_windows(&self, ray: &Ray) -> Option<(WindowId, RayHit)> {
-        let mut best: Option<(WindowId, RayHit)> = None;
+        let mut best: Option<(WindowId, RayHit, f32)> = None;
         for w in &self.windows {
             if let Some(hit) = w.raycast(ray) {
                 let effective_dist = hit.distance - w.z_bias;
                 match best {
-                    None => best = Some((w.id, hit)),
-                    Some((_, best_hit)) => {
-                        if effective_dist < best_hit.distance {
-                            best = Some((w.id, hit));
+                    None => best = Some((w.id, hit, effective_dist)),
+                    Some((_, _, best_eff)) => {
+                        if effective_dist < best_eff {
+                            best = Some((w.id, hit, effective_dist));
                         }
                     }
                 }
             }
         }
-        best
+        best.map(|(id, hit, _)| (id, hit))
     }
 
     pub fn handle_event(&mut self, event: &InputEvent, viewport: (u32, u32)) {
@@ -533,15 +533,25 @@ impl Scene {
 
         let vp = self.camera.view_proj_matrix(viewport);
 
-        for window in &self.windows {
-            if !window.flags.contains(WindowFlags::VISIBLE)
-                || window.flags.contains(WindowFlags::MINIMIZED)
-            {
-                continue;
-            }
-            if window.logical_size.x <= 0.0 || window.logical_size.y <= 0.0 {
-                continue;
-            }
+        let mut order: Vec<(usize, f32)> = self
+            .windows
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| {
+                w.flags.contains(WindowFlags::VISIBLE)
+                    && !w.flags.contains(WindowFlags::MINIMIZED)
+                    && w.logical_size.x > 0.0
+                    && w.logical_size.y > 0.0
+            })
+            .map(|(i, w)| {
+                let d2 = (w.transform.position - self.camera.position).length_squared() - w.z_bias;
+                (i, d2)
+            })
+            .collect();
+        order.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(core::cmp::Ordering::Equal));
+
+        for (idx, _) in order {
+            let window = &self.windows[idx];
 
             let pointer_local = if self.hovered_window == Some(window.id) {
                 self.hovered_local_pos
