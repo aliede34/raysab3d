@@ -23,9 +23,9 @@ Pencereler 3B uzayda konumlandırılmış ve eğimli etkileşimli yüzeyler olar
 | Crate | `no_std` | Description / Açıklama |
 | --- | --- | --- |
 | [`raysab3d-core`](crates/raysab3d-core) | Yes (`alloc` + `libm`) | 3D math (`Vec2`, `Vec3`, `Vec4`, `Mat4`, `Quat`, `Ray`), input state, 3D scene & raycast compositor (`Scene`, `Camera3D`, `Window3D`), immediate-mode UI (`UiContext`, `UiTheme`), UTF-8 Turkish font atlas, and Z-buffered `SoftwareRenderer`. |
-| [`raysab3d-fb`](crates/raysab3d-fb) | Yes (`alloc`) | Linear framebuffer adapter (`FramebufferTarget`, `FramebufferBackend`, `FrameContext`) supporting `Xrgb8888`, `Xbgr8888`, and `Rgb888` pixel formats with arbitrary `stride_pixels` for bare-metal / UEFI / kernel framebuffers. |
-| [`raysab3d-x11`](crates/raysab3d-x11) | No (`std`) | Linux X11 windowing, keyboard/mouse input translation (`X11App`), and OpenGL 3.3 Core backend (`GlRenderer`) via `x11-dl` and `glow`. |
-| [`raysab3d-win32`](crates/raysab3d-win32) | No (`std`) | Windows Win32 + WGL OpenGL 3.3 Core backend (`Win32App`, `GlRenderer`) and platform-independent input mapping (`input_map`). |
+| [`raysab3d-fb`](crates/raysab3d-fb) | Yes (`alloc`) | Linear framebuffer adapter (`FramebufferTarget`, `FramebufferBackend`, `FrameContext`) supporting `Xrgb8888`, `Xbgr8888`, and `Rgb888` pixel formats, `DirtyRect` partial blitting (`present_dirty`), and `draw_software_cursor` for bare-metal / UEFI / kernel framebuffers. |
+| [`raysab3d-x11`](crates/raysab3d-x11) | No (`std`) | Linux X11 windowing, keyboard/mouse input translation (`X11App`), `F11` fullscreen toggle, and OpenGL 3.3 Core backend (`GlRenderer`) via `x11-dl` and `glow`. |
+| [`raysab3d-win32`](crates/raysab3d-win32) | No (`std`) | Windows Win32 + WGL OpenGL 3.3 Core backend (`Win32App`, `GlRenderer`), DPI awareness, `F11` fullscreen toggle, and platform-independent input mapping (`input_map`). |
 
 ### Examples / Örnek Uygulamalar
 
@@ -36,9 +36,10 @@ Pencereler 3B uzayda konumlandırılmış ve eğimli etkileşimli yüzeyler olar
 
 ## Key Features / Temel Özellikler
 
-- **3D Spatial Window Compositor (`Scene`, `Window3D`)**:
+- **3D Spatial Window Compositor & Layouts (`Scene`, `Window3D`)**:
   - Arbitrary 3D position, orientation (`Quat`), and scale (`Transform3D`) per window.
   - Interactive window dragging, resizing, minimizing/restoring, closing, Z-depth push/pull, and 3D dock integration.
+  - Built-in 3D spatial window layouts: `arrange_arc_3d` (curved 3D arc facing the camera), `tile_windows` (3D grid), and `cascade_windows` (stepped 3D cascade).
 - **Raycast Picking (`Ray`, `RayHit`)**:
   - Screen-to-world ray casting against oriented 3D window quads with back-face / behind-camera (`t <= 0.0`) rejection and depth-sorted hit testing.
 - **Camera Orbit, Pan & Zoom (`Camera3D`)**:
@@ -48,12 +49,16 @@ Pencereler 3B uzayda konumlandırılmış ve eğimli etkileşimli yüzeyler olar
 - **`no_std` Software Rasterizer & Bare-Metal Framebuffer**:
   - `SoftwareRenderer` with perspective-correct interpolation, 32-bit Z-buffer, alpha blending, and scissor clipping (`DrawCmd.clip_rect`).
   - `FramebufferTarget::from_raw_u32_ptr` / `from_u32_slice` / `from_u8_slice` for direct rendering into UEFI GOP, Limine, or OS kernel framebuffers (`Xrgb8888`, `Xbgr8888`, `Rgb888`).
+  - `FramebufferBackend::present_dirty` with `DirtyRect` clamping for partial-region blitting, plus `draw_software_cursor` for rendering an outlined 10x14 arrow cursor directly onto the linear framebuffer.
 - **Turkish UTF-8 Font Support (`font`)**:
   - Built-in bitmap font atlas (`FONT_ATLAS_WIDTH`, `FONT_ATLAS_HEIGHT`, `build_font_atlas_rgba8`) covering printable ASCII plus Turkish characters (`ç, ğ, ı, İ, ö, ş, ü, Ç, Ğ, Ö, Ş, Ü`) and scalable font metrics.
-- **Immediate-Mode UI Widgets (`UiContext`, `UiTheme`)**:
+- **Immediate-Mode UI Widgets & Notifications (`UiContext`, `UiTheme`, `ToastManager`)**:
   - Layout & containers: `panel`, `scroll_area`, `tabs`, `context_menu`, `Viewport3D` (embedded 3D sub-scene).
-  - Controls & telemetry: `label`, `button`, `checkbox`, `slider`, `text_input`, `list_item`, `dropdown`, `sparkline`.
+  - Controls, editors & telemetry: `label`, `button`, `checkbox`, `slider`, `text_input`, `text_area` (multi-line editor with line numbers), `progress_bar`, `tooltip`, `list_item`, `dropdown`, `sparkline`.
+  - Toast notifications: `ToastManager` (`ToastLevel::{Info, Success, Warn}`) with `push`, `update`, `active`, and `UiContext::render_toasts`.
   - Visual polish: configurable `UiTheme` with `corner_radius` shading and smooth OpenGL alpha/gamma handling.
+- **Cross-Platform Windowing (`X11App`, `Win32App`)**:
+  - `F11` fullscreen toggle on both Linux X11 (`_NET_WM_STATE_FULLSCREEN`) and Windows Win32, plus Win32 DPI awareness and minimum window size enforcement.
 
 ---
 
@@ -66,6 +71,7 @@ Pencereler 3B uzayda konumlandırılmış ve eğimli etkileşimli yüzeyler olar
 | **Middle Drag** | Pan camera position and target |
 | **Scroll Wheel** | Zoom camera (or scroll inside `scroll_area`) |
 | **`Ctrl + Scroll`** | Push / pull hovered window along its Z-normal |
+| **`F11`** | Toggle fullscreen mode / Tam ekran modunu aç/kapat |
 
 ---
 
