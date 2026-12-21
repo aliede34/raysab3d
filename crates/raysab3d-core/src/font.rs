@@ -6,8 +6,61 @@ pub const FONT_ATLAS_HEIGHT: u32 = 64;
 pub const GLYPH_WIDTH: u32 = 8;
 pub const GLYPH_HEIGHT: u32 = 8;
 
+pub const HD_FONT_ATLAS_WIDTH: u32 = 256;
+pub const HD_FONT_ATLAS_HEIGHT: u32 = 128;
+pub const HD_GLYPH_WIDTH: u32 = 16;
+pub const HD_GLYPH_HEIGHT: u32 = 16;
+
 /// UV coordinate pointing to the center of the solid white pixel at (0, 0).
 pub const WHITE_UV: [f32; 2] = [0.5 / FONT_ATLAS_WIDTH as f32, 0.5 / FONT_ATLAS_HEIGHT as f32];
+
+/// Scalable font metrics helper for layout and text measurement.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FontMetrics {
+    pub scale: f32,
+    pub glyph_width: f32,
+    pub glyph_height: f32,
+    pub line_height: f32,
+    pub baseline: f32,
+}
+
+impl FontMetrics {
+    #[inline]
+    pub fn for_scale(scale: f32) -> Self {
+        let s = if scale > 0.1 { scale } else { 0.1 };
+        let gw = GLYPH_WIDTH as f32 * s;
+        let gh = GLYPH_HEIGHT as f32 * s;
+        Self {
+            scale: s,
+            glyph_width: gw,
+            glyph_height: gh,
+            line_height: gh * 1.25,
+            baseline: gh * 0.85,
+        }
+    }
+
+    #[inline]
+    pub fn measure_text(&self, text: &str) -> (f32, f32) {
+        let mut max_cols = 0usize;
+        let mut lines = 1usize;
+        let mut cur_cols = 0usize;
+        for ch in text.chars() {
+            if ch == '\n' {
+                if cur_cols > max_cols {
+                    max_cols = cur_cols;
+                }
+                cur_cols = 0;
+                lines += 1;
+            } else {
+                cur_cols += 1;
+            }
+        }
+        if cur_cols > max_cols {
+            max_cols = cur_cols;
+        }
+        (max_cols as f32 * self.glyph_width, lines as f32 * self.line_height)
+    }
+}
 
 fn char_to_slot(ch: char) -> u32 {
     match ch {
@@ -48,6 +101,119 @@ pub fn glyph_uv(ch: char) -> [f32; 4] {
     let u1 = ((col + 1) * GLYPH_WIDTH) as f32 / FONT_ATLAS_WIDTH as f32;
     let v1 = ((row + 1) * GLYPH_HEIGHT) as f32 / FONT_ATLAS_HEIGHT as f32;
     [u0, v0, u1, v1]
+}
+
+/// Returns `[u0, v0, u1, v1]` in normalized texture coordinates for the 16x16 HD font atlas.
+pub fn hd_glyph_uv(ch: char) -> [f32; 4] {
+    let idx = char_to_slot(ch);
+    let col = idx % 16;
+    let row = idx / 16;
+    let u0 = (col * HD_GLYPH_WIDTH) as f32 / HD_FONT_ATLAS_WIDTH as f32;
+    let v0 = (row * HD_GLYPH_HEIGHT) as f32 / HD_FONT_ATLAS_HEIGHT as f32;
+    let u1 = ((col + 1) * HD_GLYPH_WIDTH) as f32 / HD_FONT_ATLAS_WIDTH as f32;
+    let v1 = ((row + 1) * HD_GLYPH_HEIGHT) as f32 / HD_FONT_ATLAS_HEIGHT as f32;
+    [u0, v0, u1, v1]
+}
+
+/// Rasterizes a single glyph into a 16x16 high-contrast alpha coverage buffer (`0..=255`),
+/// using Scale2x-style diagonal smoothing over the 8x8 glyph bitmap.
+pub fn rasterize_glyph_16x16(ch: char) -> [u8; 256] {
+    let slot = char_to_slot(ch) as u8;
+    let bitmap = glyph_bitmap(slot);
+    let mut out = [0u8; 256];
+
+    let sample = |x: i32, y: i32| -> bool {
+        if !(0..8).contains(&x) || !(0..8).contains(&y) {
+            return false;
+        }
+        (bitmap[y as usize] & (0x80 >> x)) != 0
+    };
+
+    for y in 0..8i32 {
+        for x in 0..8i32 {
+            let p = sample(x, y);
+            let n = sample(x, y - 1);
+            let s = sample(x, y + 1);
+            let w = sample(x - 1, y);
+            let e = sample(x + 1, y);
+
+            // 2x2 subpixels with diagonal smoothing for crisp edges
+            let tl = if p { 255 } else if n && w && !s && !e { 160 } else { 0 };
+            let tr = if p { 255 } else if n && e && !s && !w { 160 } else { 0 };
+            let bl = if p { 255 } else if s && w && !n && !e { 160 } else { 0 };
+            let br = if p { 255 } else if s && e && !n && !w { 160 } else { 0 };
+
+            let bx = (x * 2) as usize;
+            let by = (y * 2) as usize;
+            out[by * 16 + bx] = tl;
+            out[by * 16 + bx + 1] = tr;
+            out[(by + 1) * 16 + bx] = bl;
+            out[(by + 1) * 16 + bx + 1] = br;
+        }
+    }
+
+    out
+}
+
+/// Builds a 256x128 RGBA8 high-contrast 16x16 font atlas with diagonal-smoothed glyphs.
+pub fn build_hd_font_atlas_rgba8() -> Vec<u8> {
+    let mut data = vec![0u8; (HD_FONT_ATLAS_WIDTH * HD_FONT_ATLAS_HEIGHT * 4) as usize];
+
+    // Cell 0: solid white block
+    for py in 0..HD_GLYPH_HEIGHT {
+        for px in 0..HD_GLYPH_WIDTH {
+            let offset = ((py * HD_FONT_ATLAS_WIDTH + px) * 4) as usize;
+            data[offset] = 255;
+            data[offset + 1] = 255;
+            data[offset + 2] = 255;
+            data[offset + 3] = 255;
+        }
+    }
+
+    let sample_slot = |bitmap: &[u8; 8], x: i32, y: i32| -> bool {
+        if !(0..8).contains(&x) || !(0..8).contains(&y) {
+            return false;
+        }
+        (bitmap[y as usize] & (0x80 >> x)) != 0
+    };
+
+    for slot in (1u32..=16u32).chain(32u32..=126u32) {
+        let bitmap = glyph_bitmap(slot as u8);
+        let col = slot % 16;
+        let row = slot / 16;
+        let base_x = col * HD_GLYPH_WIDTH;
+        let base_y = row * HD_GLYPH_HEIGHT;
+
+        for y in 0..8i32 {
+            for x in 0..8i32 {
+                let p = sample_slot(&bitmap, x, y);
+                let n = sample_slot(&bitmap, x, y - 1);
+                let s = sample_slot(&bitmap, x, y + 1);
+                let w = sample_slot(&bitmap, x - 1, y);
+                let e = sample_slot(&bitmap, x + 1, y);
+
+                let subs = [
+                    (0u32, 0u32, if p { 255 } else if n && w && !s && !e { 160 } else { 0 }),
+                    (1u32, 0u32, if p { 255 } else if n && e && !s && !w { 160 } else { 0 }),
+                    (0u32, 1u32, if p { 255 } else if s && w && !n && !e { 160 } else { 0 }),
+                    (1u32, 1u32, if p { 255 } else if s && e && !n && !w { 160 } else { 0 }),
+                ];
+                for (dx, dy, alpha) in subs {
+                    if alpha > 0 {
+                        let px = base_x + (x as u32) * 2 + dx;
+                        let py = base_y + (y as u32) * 2 + dy;
+                        let offset = ((py * HD_FONT_ATLAS_WIDTH + px) * 4) as usize;
+                        data[offset] = 255;
+                        data[offset + 1] = 255;
+                        data[offset + 2] = 255;
+                        data[offset + 3] = alpha;
+                    }
+                }
+            }
+        }
+    }
+
+    data
 }
 
 /// Builds a 128x64 RGBA8 font atlas where cell 0 (top-left 8x8) is solid white `[255, 255, 255, 255]`,

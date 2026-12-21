@@ -1,7 +1,9 @@
 use raysab3d_core::{
-    build_font_atlas_rgba8, glyph_uv, Camera3D, DrawCmd, DrawList3D, InputEvent, Mat4, MouseButton,
-    Quat, Ray, Renderer, Scene, SoftwareRenderer, TextureFormat, TextureId, Transform3D, Vec2,
-    Vec3, Vertex3D, Window3D, FONT_ATLAS_HEIGHT, FONT_ATLAS_WIDTH, WHITE_UV,
+    build_font_atlas_rgba8, build_hd_font_atlas_rgba8, glyph_uv, hd_glyph_uv,
+    rasterize_glyph_16x16, Camera3D, DrawCmd, DrawList3D, FontMetrics, InputEvent, KeyCode, Mat4,
+    Modifiers, MouseButton, Quat, Ray, Renderer, Scene, SoftwareRenderer, TextureFormat, TextureId,
+    Transform3D, UiContext, UiTheme, Vec2, Vec3, Vertex3D, Window3D, FONT_ATLAS_HEIGHT,
+    FONT_ATLAS_WIDTH, HD_FONT_ATLAS_HEIGHT, HD_FONT_ATLAS_WIDTH, WHITE_UV,
 };
 
 #[test]
@@ -298,3 +300,158 @@ fn window_minimize_restore_and_focus_anim() {
     });
     assert!(!draw_list.vertices.is_empty());
 }
+
+#[test]
+fn ui_tabs_dropdown_context_menu_and_sparkline() {
+    let theme = UiTheme::default();
+    assert!((theme.corner_radius - 4.0).abs() < 1e-6);
+
+    // 1. Tabs: click second tab
+    let mut active_tab = 0usize;
+    let mut ui = UiContext::new(Vec2::new(300.0, 300.0), Some(Vec2::new(200.0, 20.0)), true, true, theme);
+    let changed = ui.tabs(&["Performans", "3D Sahne"], &mut active_tab);
+    assert!(changed);
+    assert_eq!(active_tab, 1);
+
+    // Clicking already-active tab returns false
+    let mut ui2 = UiContext::new(Vec2::new(300.0, 300.0), Some(Vec2::new(200.0, 20.0)), true, true, theme);
+    assert!(!ui2.tabs(&["Performans", "3D Sahne"], &mut active_tab));
+
+    // 2. Dropdown: click box to open, then click item 2 to select
+    let mut selected = 0usize;
+    let mut dd_open = false;
+    let mut ui3 = UiContext::new(Vec2::new(300.0, 300.0), Some(Vec2::new(80.0, 42.0)), true, true, theme);
+    assert!(!ui3.dropdown("Tema", &["Koyu Uzay", "Okyanus", "Neon"], &mut selected, &mut dd_open));
+    assert!(dd_open);
+
+    // Item 2 ("Neon") is at y = box_bottom + 2 + 2 + 2 * item_h
+    let item_h = 8.0 * theme.font_scale + 10.0; // 22.0
+    let box_bottom = 10.0 + (8.0 * theme.font_scale + 4.0) + 6.0 + (8.0 * theme.font_scale + 12.0);
+    let click_y = box_bottom + 4.0 + item_h * 2.5;
+    let mut ui4 = UiContext::new(Vec2::new(300.0, 300.0), Some(Vec2::new(80.0, click_y)), true, true, theme);
+    assert!(ui4.dropdown("Tema", &["Koyu Uzay", "Okyanus", "Neon"], &mut selected, &mut dd_open));
+    assert_eq!(selected, 2);
+    assert!(!dd_open);
+
+    // 3. Context menu: renders when open, closes when clicked outside
+    let mut ctx_open = true;
+    let mut clicked_item = false;
+    let mut ui5 = UiContext::new(Vec2::new(300.0, 300.0), Some(Vec2::new(60.0, 65.0)), true, true, theme);
+    ui5.context_menu(Vec2::new(40.0, 40.0), &mut ctx_open, |ui| {
+        if ui.button("Sıfırla") {
+            clicked_item = true;
+        }
+    });
+    assert!(clicked_item);
+    assert!(ctx_open);
+    assert!(!ui5.draw_list.quads.is_empty());
+
+    // Click outside closes context menu
+    let mut ui6 = UiContext::new(Vec2::new(300.0, 300.0), Some(Vec2::new(10.0, 10.0)), true, true, theme);
+    ui6.context_menu(Vec2::new(100.0, 100.0), &mut ctx_open, |ui| {
+        ui.label("Menu");
+    });
+    assert!(!ctx_open);
+
+    // 4. Sparkline: renders bars + handles empty and constant min==max
+    let mut ui7 = UiContext::new(Vec2::new(300.0, 300.0), None, false, false, theme);
+    let before_quads = ui7.draw_list.quads.len();
+    ui7.sparkline("CPU %", &[10.0, 45.0, 80.0, 30.0], 0.0, 100.0);
+    assert!(ui7.draw_list.quads.len() > before_quads + 4);
+    ui7.sparkline("Empty", &[], 0.0, 100.0);
+    ui7.sparkline("Flat", &[5.0, 5.0], 5.0, 5.0);
+}
+
+#[test]
+fn hd_font_atlas_and_metrics() {
+    let metrics = FontMetrics::for_scale(2.0);
+    let (w, h) = metrics.measure_text("ABC\nDE");
+    assert!((w - 3.0 * 16.0).abs() < 1e-5);
+    assert!((h - 2.0 * metrics.line_height).abs() < 1e-5);
+
+    let hd_atlas = build_hd_font_atlas_rgba8();
+    assert_eq!(hd_atlas.len(), (HD_FONT_ATLAS_WIDTH * HD_FONT_ATLAS_HEIGHT * 4) as usize);
+    assert_eq!(&hd_atlas[0..4], &[255, 255, 255, 255]);
+
+    let uv_a = hd_glyph_uv('A');
+    assert!(uv_a[0] < uv_a[2] && uv_a[1] < uv_a[3]);
+
+    let glyph = rasterize_glyph_16x16('ş');
+    assert!(glyph.contains(&255));
+}
+
+#[test]
+fn camera_orbit_pan_and_window_z_push() {
+    let mut scene = Scene::new(Camera3D::default());
+    let win = scene.add_window(Window3D::new(
+        "Spatial",
+        Transform3D::from_position(Vec3::ZERO),
+        Vec2::new(400.0, 300.0),
+    ));
+
+    // Right-mouse drag orbits around camera.target while preserving distance
+    let initial_dist = (scene.camera.position - scene.camera.target).length();
+    scene.handle_event(&InputEvent::PointerMove { x: 100.0, y: 100.0 }, (800, 600));
+    scene.handle_event(
+        &InputEvent::PointerButton {
+            button: MouseButton::Right,
+            pressed: true,
+        },
+        (800, 600),
+    );
+    scene.handle_event(&InputEvent::PointerMove { x: 200.0, y: 140.0 }, (800, 600));
+    scene.handle_event(
+        &InputEvent::PointerButton {
+            button: MouseButton::Right,
+            pressed: false,
+        },
+        (800, 600),
+    );
+    let orbited_dist = (scene.camera.position - scene.camera.target).length();
+    assert!((orbited_dist - initial_dist).abs() < 1e-4);
+    assert!(scene.camera.position.x.abs() > 0.1);
+
+    // Middle-mouse drag pans both position and target
+    let prev_pos = scene.camera.position;
+    let prev_target = scene.camera.target;
+    scene.handle_event(
+        &InputEvent::PointerButton {
+            button: MouseButton::Middle,
+            pressed: true,
+        },
+        (800, 600),
+    );
+    scene.handle_event(&InputEvent::PointerMove { x: 260.0, y: 180.0 }, (800, 600));
+    scene.handle_event(
+        &InputEvent::PointerButton {
+            button: MouseButton::Middle,
+            pressed: false,
+        },
+        (800, 600),
+    );
+    assert_ne!(scene.camera.position, prev_pos);
+    assert_ne!(scene.camera.target, prev_target);
+
+    // Reset camera to default and test Ctrl + Scroll Z-push on hovered window
+    scene.camera = Camera3D::default();
+    scene.handle_event(&InputEvent::PointerMove { x: 400.0, y: 300.0 }, (800, 600));
+    assert_eq!(scene.hovered_window, Some(win));
+
+    let z_before = scene.get_window(win).unwrap().transform.position.z;
+    scene.handle_event(
+        &InputEvent::Key {
+            key: KeyCode::Unknown,
+            pressed: true,
+            modifiers: Modifiers {
+                shift: false,
+                ctrl: true,
+                alt: false,
+            },
+        },
+        (800, 600),
+    );
+    scene.handle_event(&InputEvent::Scroll { dx: 0.0, dy: 2.0 }, (800, 600));
+    let z_after = scene.get_window(win).unwrap().transform.position.z;
+    assert!(z_after > z_before + 0.1);
+}
+

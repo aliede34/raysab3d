@@ -64,6 +64,7 @@ pub struct UiTheme {
     pub padding: f32,
     pub spacing: f32,
     pub font_scale: f32,
+    pub corner_radius: f32,
 }
 
 impl Default for UiTheme {
@@ -96,6 +97,7 @@ impl Default for UiTheme {
             padding: 10.0,
             spacing: 6.0,
             font_scale: 1.5,
+            corner_radius: 4.0,
         }
     }
 }
@@ -152,6 +154,136 @@ impl DrawList2D {
             layer,
             clip_rect,
         });
+    }
+
+    pub fn push_rounded_rect_clipped(
+        &mut self,
+        rect: Rect,
+        color: [u8; 4],
+        radius: f32,
+        layer: u16,
+        clip_rect: Option<Rect>,
+    ) {
+        let r = radius.min(rect.w * 0.5).min(rect.h * 0.5).max(0.0);
+        if r < 1.0 {
+            self.push_solid_clipped(rect, color, layer, clip_rect);
+            return;
+        }
+        let h_step = r * 0.5;
+        let inset_outer = r * 0.6;
+        let inset_inner = r * 0.25;
+
+        // Top stepped strips
+        self.push_solid_clipped(
+            Rect::new(rect.x + inset_outer, rect.y, rect.w - inset_outer * 2.0, h_step),
+            color,
+            layer,
+            clip_rect,
+        );
+        self.push_solid_clipped(
+            Rect::new(rect.x + inset_inner, rect.y + h_step, rect.w - inset_inner * 2.0, r - h_step),
+            color,
+            layer,
+            clip_rect,
+        );
+        // Center body
+        self.push_solid_clipped(
+            Rect::new(rect.x, rect.y + r, rect.w, (rect.h - r * 2.0).max(0.0)),
+            color,
+            layer,
+            clip_rect,
+        );
+        // Bottom stepped strips
+        self.push_solid_clipped(
+            Rect::new(rect.x + inset_inner, rect.y + rect.h - r, rect.w - inset_inner * 2.0, r - h_step),
+            color,
+            layer,
+            clip_rect,
+        );
+        self.push_solid_clipped(
+            Rect::new(rect.x + inset_outer, rect.y + rect.h - h_step, rect.w - inset_outer * 2.0, h_step),
+            color,
+            layer,
+            clip_rect,
+        );
+    }
+
+    pub fn push_rounded_top_rect_clipped(
+        &mut self,
+        rect: Rect,
+        color: [u8; 4],
+        radius: f32,
+        layer: u16,
+        clip_rect: Option<Rect>,
+    ) {
+        let r = radius.min(rect.w * 0.5).min(rect.h).max(0.0);
+        if r < 1.0 {
+            self.push_solid_clipped(rect, color, layer, clip_rect);
+            return;
+        }
+        let h_step = r * 0.5;
+        let inset_outer = r * 0.6;
+        let inset_inner = r * 0.25;
+        self.push_solid_clipped(
+            Rect::new(rect.x + inset_outer, rect.y, rect.w - inset_outer * 2.0, h_step),
+            color,
+            layer,
+            clip_rect,
+        );
+        self.push_solid_clipped(
+            Rect::new(rect.x + inset_inner, rect.y + h_step, rect.w - inset_inner * 2.0, r - h_step),
+            color,
+            layer,
+            clip_rect,
+        );
+        self.push_solid_clipped(
+            Rect::new(rect.x, rect.y + r, rect.w, (rect.h - r).max(0.0)),
+            color,
+            layer,
+            clip_rect,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_rounded_border_clipped(
+        &mut self,
+        rect: Rect,
+        color: [u8; 4],
+        thickness: f32,
+        radius: f32,
+        layer: u16,
+        clip_rect: Option<Rect>,
+    ) {
+        let r = radius.min(rect.w * 0.5).min(rect.h * 0.5).max(0.0);
+        let t = thickness.max(1.0);
+        if r < 1.0 {
+            self.push_solid_clipped(Rect::new(rect.x, rect.y, rect.w, t), color, layer, clip_rect);
+            self.push_solid_clipped(Rect::new(rect.x, rect.y + rect.h - t, rect.w, t), color, layer, clip_rect);
+            self.push_solid_clipped(Rect::new(rect.x, rect.y, t, rect.h), color, layer, clip_rect);
+            self.push_solid_clipped(Rect::new(rect.x + rect.w - t, rect.y, t, rect.h), color, layer, clip_rect);
+            return;
+        }
+        // Straight edge segments shortened by corner radius
+        self.push_solid_clipped(Rect::new(rect.x + r, rect.y, (rect.w - r * 2.0).max(0.0), t), color, layer, clip_rect);
+        self.push_solid_clipped(Rect::new(rect.x + r, rect.y + rect.h - t, (rect.w - r * 2.0).max(0.0), t), color, layer, clip_rect);
+        self.push_solid_clipped(Rect::new(rect.x, rect.y + r, t, (rect.h - r * 2.0).max(0.0)), color, layer, clip_rect);
+        self.push_solid_clipped(Rect::new(rect.x + rect.w - t, rect.y + r, t, (rect.h - r * 2.0).max(0.0)), color, layer, clip_rect);
+
+        // Stepped corner border quads
+        let step = (r * 0.5).max(1.0);
+        let corner_shade = [color[0], color[1], color[2], ((color[3] as u16 * 220) / 255) as u8];
+        // Top-left
+        self.push_solid_clipped(Rect::new(rect.x + step, rect.y, r - step + t * 0.5, t), corner_shade, layer, clip_rect);
+        self.push_solid_clipped(Rect::new(rect.x, rect.y + step, t, r - step + t * 0.5), corner_shade, layer, clip_rect);
+        // Top-right
+        self.push_solid_clipped(Rect::new(rect.x + rect.w - r - t * 0.5, rect.y, r - step + t * 0.5, t), corner_shade, layer, clip_rect);
+        self.push_solid_clipped(Rect::new(rect.x + rect.w - t, rect.y + step, t, r - step + t * 0.5), corner_shade, layer, clip_rect);
+        // Bottom-left
+        self.push_solid_clipped(Rect::new(rect.x + step, rect.y + rect.h - t, r - step + t * 0.5, t), corner_shade, layer, clip_rect);
+        self.push_solid_clipped(Rect::new(rect.x, rect.y + rect.h - r - t * 0.5, t, r - step + t * 0.5), corner_shade, layer, clip_rect);
+        // Bottom-right
+        self.push_solid_clipped(Rect::new(rect.x + rect.w - r - t * 0.5, rect.y + rect.h - t, r - step + t * 0.5, t), corner_shade, layer, clip_rect);
+        self.push_solid_clipped(Rect::new(rect.x + rect.w - t, rect.y + rect.h - r - t * 0.5, t, r - step + t * 0.5), corner_shade, layer, clip_rect);
     }
 
     pub fn push_text(&mut self, x: f32, y: f32, scale: f32, text: &str, color: [u8; 4], layer: u16) {
@@ -298,20 +430,33 @@ impl UiContext {
             self.theme.window_border
         };
 
+        let r = self.theme.corner_radius;
         // Subtle drop shadow behind the window
         let sh = self.theme.shadow_color;
-        self.draw_list
-            .push_solid(Rect::new(4.0, 5.0, self.size.x, self.size.y), sh, 0);
+        self.draw_list.push_rounded_rect_clipped(
+            Rect::new(4.0, 5.0, self.size.x, self.size.y),
+            sh,
+            r,
+            0,
+            None,
+        );
 
-        self.draw_list
-            .push_solid(Rect::new(0.0, 0.0, self.size.x, self.size.y), bg, 0);
-        // Subtle 1.5px border
-        self.draw_list.push_solid(Rect::new(0.0, 0.0, self.size.x, 1.5), border, 1);
-        self.draw_list
-            .push_solid(Rect::new(0.0, self.size.y - 1.5, self.size.x, 1.5), border, 1);
-        self.draw_list.push_solid(Rect::new(0.0, 0.0, 1.5, self.size.y), border, 1);
-        self.draw_list
-            .push_solid(Rect::new(self.size.x - 1.5, 0.0, 1.5, self.size.y), border, 1);
+        self.draw_list.push_rounded_rect_clipped(
+            Rect::new(0.0, 0.0, self.size.x, self.size.y),
+            bg,
+            r,
+            0,
+            None,
+        );
+        // Subtle 1.5px rounded border with stepped corner shading
+        self.draw_list.push_rounded_border_clipped(
+            Rect::new(0.0, 0.0, self.size.x, self.size.y),
+            border,
+            1.5,
+            r,
+            1,
+            None,
+        );
 
         if decorated {
             let title_h = 28.0;
@@ -320,8 +465,13 @@ impl UiContext {
             } else {
                 self.theme.title_bar_bg
             };
-            self.draw_list
-                .push_solid(Rect::new(0.0, 0.0, self.size.x, title_h), bar_color, 1);
+            self.draw_list.push_rounded_top_rect_clipped(
+                Rect::new(0.0, 0.0, self.size.x, title_h),
+                bar_color,
+                r,
+                1,
+                None,
+            );
             self.draw_list.push_text(
                 self.theme.padding,
                 (title_h - 8.0 * self.theme.font_scale) * 0.5,
@@ -473,7 +623,16 @@ impl UiContext {
         };
 
         let clip = self.current_clip();
-        self.draw_list.push_solid_clipped(rect, color, self.layer, clip);
+        let r = self.theme.corner_radius.min(h * 0.35);
+        self.draw_list
+            .push_rounded_rect_clipped(rect, color, r, self.layer, clip);
+        let border_col = if active || hovered {
+            self.theme.accent
+        } else {
+            self.theme.window_border
+        };
+        self.draw_list
+            .push_rounded_border_clipped(rect, border_col, 1.0, r, self.layer, clip);
         self.draw_list.push_text_clipped(
             rect.x + (rect.w - text_w) * 0.5,
             rect.y + (rect.h - char_h) * 0.5,
@@ -783,6 +942,352 @@ impl UiContext {
         f(&mut vp);
         self.draw_list.tris.extend(vp.tris);
         self.pop_clip();
+    }
+
+    /// Horizontal tab bar widget. Returns `true` if the active tab index changed.
+    pub fn tabs(&mut self, items: &[&str], active: &mut usize) -> bool {
+        if items.is_empty() {
+            return false;
+        }
+        let char_w = 8.0 * self.theme.font_scale;
+        let char_h = 8.0 * self.theme.font_scale;
+        let h = char_h + 12.0;
+        let bar_rect = self.alloc_rect(self.max_width.max(40.0), h);
+        let tab_w = bar_rect.w / items.len() as f32;
+        let clip = self.current_clip();
+        let r = self.theme.corner_radius.min(h * 0.35);
+        let mut changed = false;
+
+        for (i, &label) in items.iter().enumerate() {
+            let tab_rect = Rect::new(
+                bar_rect.x + i as f32 * tab_w,
+                bar_rect.y,
+                (tab_w - 2.0).max(8.0),
+                bar_rect.h,
+            );
+            let hovered = self.is_hovered(tab_rect);
+            if hovered && self.pointer_just_pressed && *active != i {
+                *active = i;
+                changed = true;
+            }
+            let is_active = *active == i;
+            let bg = if is_active {
+                self.theme.title_bar_focused_bg
+            } else if hovered {
+                self.theme.button_hover
+            } else {
+                self.theme.button_bg
+            };
+            self.draw_list
+                .push_rounded_top_rect_clipped(tab_rect, bg, r, self.layer, clip);
+            if is_active {
+                self.draw_list.push_solid_clipped(
+                    Rect::new(tab_rect.x, tab_rect.y + tab_rect.h - 2.0, tab_rect.w, 2.0),
+                    self.theme.accent,
+                    self.layer + 1,
+                    clip,
+                );
+            }
+            let text_w = label.chars().count() as f32 * char_w;
+            let tx = (tab_rect.x + (tab_rect.w - text_w) * 0.5).max(tab_rect.x + 4.0);
+            let ty = tab_rect.y + (tab_rect.h - char_h) * 0.5;
+            self.push_clip(tab_rect);
+            self.draw_list.push_text_clipped(
+                tx,
+                ty,
+                self.theme.font_scale,
+                label,
+                self.theme.text,
+                self.layer + 2,
+                self.current_clip(),
+            );
+            self.pop_clip();
+        }
+
+        self.draw_list.push_solid_clipped(
+            Rect::new(bar_rect.x, bar_rect.y + bar_rect.h - 1.0, bar_rect.w, 1.0),
+            self.theme.separator,
+            self.layer + 1,
+            clip,
+        );
+        changed
+    }
+
+    /// Dropdown selector widget. Returns `true` if the selected index changed.
+    pub fn dropdown(
+        &mut self,
+        label: &str,
+        items: &[&str],
+        selected: &mut usize,
+        open: &mut bool,
+    ) -> bool {
+        if !label.is_empty() {
+            self.label(label);
+        }
+        let char_w = 8.0 * self.theme.font_scale;
+        let char_h = 8.0 * self.theme.font_scale;
+        let h = char_h + 12.0;
+        let w = self.max_width.max(60.0);
+        let box_rect = self.alloc_rect(w, h);
+        let box_hovered = self.is_hovered(box_rect);
+        let clip = self.current_clip();
+        let r = self.theme.corner_radius.min(h * 0.35);
+
+        let bg = if box_hovered || *open {
+            self.theme.button_hover
+        } else {
+            self.theme.input_bg
+        };
+        let border = if *open {
+            self.theme.accent
+        } else {
+            self.theme.input_border
+        };
+        self.draw_list
+            .push_rounded_rect_clipped(box_rect, bg, r, self.layer, clip);
+        self.draw_list
+            .push_rounded_border_clipped(box_rect, border, 1.0, r, self.layer + 1, clip);
+
+        let current_text = items.get(*selected).copied().unwrap_or("");
+        let ty = box_rect.y + (box_rect.h - char_h) * 0.5;
+        self.draw_list.push_text_clipped(
+            box_rect.x + 8.0,
+            ty,
+            self.theme.font_scale,
+            current_text,
+            self.theme.text,
+            self.layer + 2,
+            clip,
+        );
+        let arrow = if *open { "▼" } else { "▶" };
+        self.draw_list.push_text_clipped(
+            box_rect.x + box_rect.w - char_w - 8.0,
+            ty,
+            self.theme.font_scale,
+            arrow,
+            self.theme.accent,
+            self.layer + 2,
+            clip,
+        );
+
+        let mut changed = false;
+        let mut list_hovered = false;
+
+        if *open && !items.is_empty() {
+            let item_h = char_h + 10.0;
+            let list_rect = Rect::new(
+                box_rect.x,
+                box_rect.y + box_rect.h + 2.0,
+                box_rect.w,
+                item_h * items.len() as f32 + 4.0,
+            );
+            list_hovered = self.is_hovered(list_rect);
+
+            let popup_layer = self.layer + 10;
+            self.draw_list.push_rounded_rect_clipped(
+                list_rect,
+                self.theme.panel_bg,
+                r,
+                popup_layer,
+                clip,
+            );
+            self.draw_list.push_rounded_border_clipped(
+                list_rect,
+                self.theme.accent,
+                1.0,
+                r,
+                popup_layer + 1,
+                clip,
+            );
+
+            for (i, &item) in items.iter().enumerate() {
+                let item_rect = Rect::new(
+                    list_rect.x + 2.0,
+                    list_rect.y + 2.0 + i as f32 * item_h,
+                    (list_rect.w - 4.0).max(1.0),
+                    item_h,
+                );
+                let ihov = self.is_hovered(item_rect);
+                if ihov && self.pointer_just_pressed {
+                    if *selected != i {
+                        *selected = i;
+                        changed = true;
+                    }
+                    *open = false;
+                }
+                let item_bg = if *selected == i {
+                    self.theme.button_active
+                } else if ihov {
+                    self.theme.button_hover
+                } else {
+                    [0, 0, 0, 0]
+                };
+                if item_bg[3] > 0 {
+                    self.draw_list.push_solid_clipped(
+                        item_rect,
+                        item_bg,
+                        popup_layer + 1,
+                        clip,
+                    );
+                }
+                self.draw_list.push_text_clipped(
+                    item_rect.x + 6.0,
+                    item_rect.y + (item_rect.h - char_h) * 0.5,
+                    self.theme.font_scale,
+                    item,
+                    self.theme.text,
+                    popup_layer + 2,
+                    clip,
+                );
+            }
+        }
+
+        if box_hovered && self.pointer_just_pressed {
+            *open = !*open;
+        } else if self.pointer_just_pressed && *open && !box_hovered && !list_hovered {
+            *open = false;
+        }
+
+        changed
+    }
+
+    /// Floating popup context menu at `pos` inside the window.
+    pub fn context_menu(
+        &mut self,
+        pos: Vec2,
+        open: &mut bool,
+        f: impl FnOnce(&mut UiContext),
+    ) {
+        if !*open {
+            return;
+        }
+        let menu_w = 180.0f32.min((self.size.x - 16.0).max(60.0));
+        let menu_x = pos.x.clamp(4.0, (self.size.x - menu_w - 4.0).max(4.0));
+        let menu_y = pos.y.clamp(4.0, (self.size.y - 40.0).max(4.0));
+
+        let prev_origin_x = self.origin_x;
+        let prev_cursor = self.cursor;
+        let prev_max_w = self.max_width;
+        let prev_in_row = self.in_row;
+        let prev_row_max_h = self.row_max_height;
+        let prev_layer = self.layer;
+
+        let menu_layer = self.layer + 20;
+        let shadow_idx = self.draw_list.quads.len();
+        self.draw_list.push_solid_clipped(
+            Rect::new(menu_x + 3.0, menu_y + 4.0, menu_w, 1.0),
+            self.theme.shadow_color,
+            menu_layer,
+            None,
+        );
+        let bg_idx = self.draw_list.quads.len();
+        self.draw_list.push_solid_clipped(
+            Rect::new(menu_x, menu_y, menu_w, 1.0),
+            self.theme.panel_bg,
+            menu_layer,
+            None,
+        );
+        let border_idx = self.draw_list.quads.len();
+        self.draw_list.push_solid_clipped(
+            Rect::new(menu_x, menu_y + 1.0, menu_w, 1.0),
+            self.theme.accent,
+            menu_layer + 1,
+            None,
+        );
+
+        self.origin_x = menu_x + 6.0;
+        self.cursor = Vec2::new(self.origin_x, menu_y + 6.0);
+        self.max_width = (menu_w - 12.0).max(20.0);
+        self.in_row = false;
+        self.row_max_height = 0.0;
+        self.layer = menu_layer + 1;
+
+        f(self);
+
+        let menu_h = (self.cursor.y + 4.0 - menu_y).max(24.0);
+        if shadow_idx < self.draw_list.quads.len() {
+            self.draw_list.quads[shadow_idx].rect.h = menu_h;
+        }
+        if bg_idx < self.draw_list.quads.len() {
+            self.draw_list.quads[bg_idx].rect.h = menu_h;
+        }
+        if border_idx < self.draw_list.quads.len() {
+            // Top accent line
+            self.draw_list.quads[border_idx].rect = Rect::new(menu_x, menu_y, menu_w, 1.5);
+        }
+
+        let menu_rect = Rect::new(menu_x, menu_y, menu_w, menu_h);
+        if self.pointer_just_pressed && !self.is_hovered(menu_rect) {
+            *open = false;
+        }
+
+        self.origin_x = prev_origin_x;
+        self.cursor = prev_cursor;
+        self.max_width = prev_max_w;
+        self.in_row = prev_in_row;
+        self.row_max_height = prev_row_max_h;
+        self.layer = prev_layer;
+    }
+
+    /// Live bar/line telemetry chart widget (e.g. CPU/RAM usage).
+    pub fn sparkline(&mut self, label: &str, values: &[f32], min: f32, max: f32) {
+        if !label.is_empty() {
+            self.label(label);
+        }
+        let w = self.max_width.max(40.0);
+        let h = 44.0;
+        let rect = self.alloc_rect(w, h);
+        let clip = self.current_clip();
+        let r = self.theme.corner_radius.min(6.0);
+
+        self.draw_list
+            .push_rounded_rect_clipped(rect, self.theme.input_bg, r, self.layer, clip);
+        self.draw_list.push_rounded_border_clipped(
+            rect,
+            self.theme.window_border,
+            1.0,
+            r,
+            self.layer,
+            clip,
+        );
+
+        if values.is_empty() {
+            return;
+        }
+
+        let inner = Rect::new(
+            rect.x + 3.0,
+            rect.y + 3.0,
+            (rect.w - 6.0).max(1.0),
+            (rect.h - 6.0).max(1.0),
+        );
+        let step = inner.w / values.len() as f32;
+        let bar_w = (step - 1.0).max(1.0);
+        let span = max - min;
+
+        for (i, &val) in values.iter().enumerate() {
+            let norm = if span.abs() > 1e-6 {
+                ((val - min) / span).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            let bar_h = (norm * inner.h).max(1.0);
+            let bx = inner.x + i as f32 * step;
+            let by = inner.y + inner.h - bar_h;
+            self.draw_list.push_solid_clipped(
+                Rect::new(bx, by, bar_w, bar_h),
+                self.theme.slider_fill,
+                self.layer + 1,
+                clip,
+            );
+            // Bright top cap for high-contrast line readability
+            self.draw_list.push_solid_clipped(
+                Rect::new(bx, by, bar_w, 2.0f32.min(bar_h)),
+                self.theme.checkbox_check,
+                self.layer + 2,
+                clip,
+            );
+        }
     }
 
     pub fn panel(&mut self, title: &str, f: impl FnOnce(&mut UiContext)) {

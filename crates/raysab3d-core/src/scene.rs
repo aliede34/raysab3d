@@ -83,6 +83,36 @@ impl Camera3D {
         }
         Some(Ray::new(self.position, dir))
     }
+
+    /// Orbits the camera smoothly around `self.target` by `(delta_yaw, delta_pitch)` radians.
+    pub fn orbit(&mut self, delta_yaw: f32, delta_pitch: f32) {
+        let offset = self.position - self.target;
+        let radius = offset.length();
+        if radius < 1e-5 {
+            return;
+        }
+        let yaw = libm::atan2f(offset.x, offset.z) + delta_yaw;
+        let pitch = (libm::asinf((offset.y / radius).clamp(-0.999, 0.999)) + delta_pitch)
+            .clamp(-1.45, 1.45);
+        let cos_p = libm::cosf(pitch);
+        self.position = self.target
+            + Vec3::new(
+                radius * cos_p * libm::sinf(yaw),
+                radius * libm::sinf(pitch),
+                radius * cos_p * libm::cosf(yaw),
+            );
+    }
+
+    /// Pans both `self.position` and `self.target` in the camera's local XY plane.
+    pub fn pan(&mut self, delta_x: f32, delta_y: f32) {
+        let dist = (self.position - self.target).length().max(0.5);
+        let forward = (self.target - self.position).normalize_or_zero();
+        let right = forward.cross(self.up).normalize_or_zero();
+        let cam_up = right.cross(forward).normalize_or_zero();
+        let pan_vec = (right * (-delta_x) + cam_up * delta_y) * (dist * 0.002);
+        self.position += pan_vec;
+        self.target += pan_vec;
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -368,6 +398,7 @@ impl Scene {
     }
 
     pub fn handle_event(&mut self, event: &InputEvent, viewport: (u32, u32)) {
+        let prev_pointer = self.input.pointer_pos;
         self.input.apply_event(event);
 
         match *event {
@@ -409,6 +440,12 @@ impl Scene {
                             w.transform.position = new_hit + offset;
                         }
                     }
+                } else if self.input.right_down {
+                    let delta = Vec2::new(x, y) - prev_pointer;
+                    self.camera.orbit(-delta.x * 0.005, delta.y * 0.005);
+                } else if self.input.middle_down {
+                    let delta = Vec2::new(x, y) - prev_pointer;
+                    self.camera.pan(delta.x, delta.y);
                 }
                 self.update_hover(x, y, viewport);
             }
@@ -498,6 +535,14 @@ impl Scene {
                 self.dragging_window = None;
                 self.resizing_window = None;
             }
+            InputEvent::Scroll { dx: _, dy } if self.input.modifiers.ctrl => {
+                if let Some(hovered_id) = self.hovered_window {
+                    if let Some(w) = self.get_window_mut(hovered_id) {
+                        let normal = w.transform.normal();
+                        w.transform.position += normal * (dy * 0.15);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -568,8 +613,13 @@ impl Scene {
             );
 
             let focused = self.focused_window == Some(window.id);
+            let ui_scroll = if self.input.modifiers.ctrl {
+                Vec2::ZERO
+            } else {
+                self.input.scroll_delta
+            };
             ui.set_input_extras(
-                self.input.scroll_delta,
+                ui_scroll,
                 &self.input.typed_chars,
                 &self.input.pressed_keys,
                 focused,
