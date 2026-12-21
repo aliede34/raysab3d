@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux (Clippy, Test, X11 Spatial Desktop)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install X11, OpenGL, and Xvfb dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libx11-dev \
+            libxext-dev \
+            libgl-dev \
+            libgl1-mesa-dri \
+            libegl-dev \
+            xvfb
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Build spatial_desktop example (release)
+        run: cargo build --release -p raysab3d-x11 --example spatial_desktop
+
+      - name: Smoke-test spatial_desktop under Xvfb
+        run: xvfb-run -a ./target/release/examples/spatial_desktop --frames 5
+
+  windows-cross:
+    name: Windows Cross-Compile (x86_64-pc-windows-gnu)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain with Windows GNU target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install MinGW-w64 cross-compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+
+      - name: Build windows_desktop example
+        run: cargo build --target x86_64-pc-windows-gnu -p raysab3d-win32 --example windows_desktop
+
+      - name: Compile Windows test binaries
+        run: cargo test --target x86_64-pc-windows-gnu -p raysab3d-core -p raysab3d-fb -p raysab3d-win32 --no-run
