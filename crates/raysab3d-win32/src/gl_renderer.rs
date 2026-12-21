@@ -11,10 +11,12 @@ layout(location = 2) in vec4 a_color;
 
 out vec2 v_uv;
 out vec4 v_color;
+out vec2 v_ndc;
 
 void main() {
     v_uv = a_uv;
     v_color = a_color;
+    v_ndc = a_pos.xy;
     gl_Position = vec4(a_pos, 1.0);
 }
 "#;
@@ -22,13 +24,25 @@ void main() {
 const FRAGMENT_SHADER_SRC: &str = r#"#version 330 core
 in vec2 v_uv;
 in vec4 v_color;
+in vec2 v_ndc;
 
 uniform sampler2D u_texture;
 
 out vec4 frag_color;
 
 void main() {
-    frag_color = texture(u_texture, v_uv) * v_color;
+    vec4 texel = texture(u_texture, v_uv);
+    vec4 base = texel * v_color;
+    if (base.a <= 0.004) {
+        discard;
+    }
+    float alpha = clamp(base.a, 0.0, 1.0);
+    // Gamma-safe linear-space shading with subtle screen-space vignette
+    vec3 linear_rgb = pow(max(base.rgb, vec3(0.0)), vec3(2.2));
+    float radial = length(v_ndc * vec2(0.85, 1.0));
+    float vignette = 1.0 - smoothstep(0.8, 1.7, radial) * 0.12;
+    vec3 shaded = pow(linear_rgb * vignette, vec3(1.0 / 2.2));
+    frag_color = vec4(shaded, alpha);
 }
 "#;
 
