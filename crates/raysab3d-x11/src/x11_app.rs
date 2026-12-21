@@ -1,6 +1,6 @@
 use std::ffi::CString;
 use std::mem::MaybeUninit;
-use std::os::raw::{c_char, c_int, c_uchar, c_uint, c_void};
+use std::os::raw::{c_char, c_int, c_long, c_uchar, c_uint, c_void};
 use std::ptr;
 
 use raysab3d_core::input::{InputEvent, KeyCode, Modifiers, MouseButton};
@@ -66,12 +66,16 @@ pub struct X11App {
     xlib: xlib::Xlib,
     glx: glx::Glx,
     display: *mut xlib::Display,
+    root: xlib::Window,
     window: xlib::Window,
     colormap: xlib::Colormap,
     glx_context: glx::GLXContext,
     wm_delete_window: xlib::Atom,
+    net_wm_state: xlib::Atom,
+    net_wm_state_fullscreen: xlib::Atom,
     width: u32,
     height: u32,
+    is_fullscreen: bool,
     should_close: bool,
 }
 
@@ -169,6 +173,12 @@ impl X11App {
             let mut wm_delete_window = (xlib.XInternAtom)(display, delete_atom_name.as_ptr(), 0);
             (xlib.XSetWMProtocols)(display, window, &mut wm_delete_window, 1);
 
+            let net_wm_state_name = CString::new("_NET_WM_STATE").unwrap();
+            let net_wm_state = (xlib.XInternAtom)(display, net_wm_state_name.as_ptr(), 0);
+            let net_wm_state_fs_name = CString::new("_NET_WM_STATE_FULLSCREEN").unwrap();
+            let net_wm_state_fullscreen =
+                (xlib.XInternAtom)(display, net_wm_state_fs_name.as_ptr(), 0);
+
             (xlib.XMapWindow)(display, window);
             (xlib.XFlush)(display);
 
@@ -240,12 +250,16 @@ impl X11App {
                 xlib,
                 glx,
                 display,
+                root,
                 window,
                 colormap,
                 glx_context,
                 wm_delete_window,
+                net_wm_state,
+                net_wm_state_fullscreen,
                 width: width.max(1),
                 height: height.max(1),
+                is_fullscreen: false,
                 should_close: false,
             };
 
@@ -263,6 +277,44 @@ impl X11App {
 
     pub fn request_close(&mut self) {
         self.should_close = true;
+    }
+
+    pub fn is_fullscreen(&self) -> bool {
+        self.is_fullscreen
+    }
+
+    pub fn toggle_fullscreen(&mut self) {
+        self.is_fullscreen = !self.is_fullscreen;
+        if self.net_wm_state == 0 || self.net_wm_state_fullscreen == 0 {
+            return;
+        }
+        // _NET_WM_STATE_REMOVE = 0, _NET_WM_STATE_ADD = 1
+        let action: c_long = if self.is_fullscreen { 1 } else { 0 };
+        unsafe {
+            let mut xev: xlib::XEvent = std::mem::zeroed();
+            xev.client_message.type_ = xlib::ClientMessage;
+            xev.client_message.serial = 0;
+            xev.client_message.send_event = 1;
+            xev.client_message.display = self.display;
+            xev.client_message.window = self.window;
+            xev.client_message.message_type = self.net_wm_state;
+            xev.client_message.format = 32;
+            xev.client_message.data.set_long(0, action);
+            xev.client_message
+                .data
+                .set_long(1, self.net_wm_state_fullscreen as c_long);
+            xev.client_message.data.set_long(2, 0);
+            xev.client_message.data.set_long(3, 1);
+            xev.client_message.data.set_long(4, 0);
+            (self.xlib.XSendEvent)(
+                self.display,
+                self.root,
+                0,
+                xlib::SubstructureRedirectMask | xlib::SubstructureNotifyMask,
+                &mut xev,
+            );
+            (self.xlib.XFlush)(self.display);
+        }
     }
 
     pub fn swap_buffers(&self) {
@@ -364,6 +416,10 @@ impl X11App {
                             &mut ks,
                             ptr::null_mut(),
                         );
+
+                        if pressed && ks as u32 == keysym::XK_F11 {
+                            self.toggle_fullscreen();
+                        }
 
                         let key = translate_keysym(ks as u32);
                         events.push(InputEvent::Key {
