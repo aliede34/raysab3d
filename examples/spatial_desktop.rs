@@ -180,11 +180,11 @@ fn main() {
                 });
             } else if id == win_term {
                 ui.panel("Etkileşimli Kabuk", |ui| {
-                    if ui.text_input("Komut yazın...", &mut cmd_input, &mut cmd_active) {
-                        if !cmd_input.trim().is_empty() {
-                            cmd_log.push(format!("> {}", cmd_input));
-                            cmd_input.clear();
-                        }
+                    if ui.text_input("Komut yazın...", &mut cmd_input, &mut cmd_active)
+                        && !cmd_input.trim().is_empty()
+                    {
+                        cmd_log.push(format!("> {}", cmd_input));
+                        cmd_input.clear();
                     }
                     ui.scroll_area(110.0, &mut cmd_scroll, |ui| {
                         for (idx, line) in cmd_log.iter().enumerate() {

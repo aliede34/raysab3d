@@ -421,7 +421,7 @@ fn translate_keysym(ks: u32) -> KeyCode {
         keysym::XK_Right => KeyCode::Right,
         keysym::XK_Up => KeyCode::Up,
         keysym::XK_Down => KeyCode::Down,
-        0x20..=0x7e => {
+        0x21..=0x7e => {
             if let Some(ch) = char::from_u32(ks) {
                 KeyCode::Char(ch)
             } else {

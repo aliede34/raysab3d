@@ -158,6 +158,7 @@ impl DrawList2D {
         self.push_text_clipped(x, y, scale, text, color, layer, None);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn push_text_clipped(
         &mut self,
         x: f32,
@@ -405,10 +406,10 @@ impl UiContext {
     }
 
     fn is_hovered(&self, rect: Rect) -> bool {
-        let in_clip = self.current_clip().map_or(true, |c| {
-            self.pointer_pos.map_or(false, |p| c.contains(p))
-        });
-        in_clip && self.pointer_pos.map_or(false, |p| rect.contains(p))
+        let in_clip = self
+            .current_clip()
+            .is_none_or(|c| self.pointer_pos.is_some_and(|p| c.contains(p)));
+        in_clip && self.pointer_pos.is_some_and(|p| rect.contains(p))
     }
 
     pub fn begin_row(&mut self) {

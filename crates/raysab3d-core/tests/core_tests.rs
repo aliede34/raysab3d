@@ -10,15 +10,15 @@ fn mat4_inverse_roundtrip() {
         .mul_mat4(&Mat4::look_at_rh(Vec3::new(1.0, 2.0, 5.0), Vec3::ZERO, Vec3::Y));
     let inv = m.inverse().expect("perspective * look_at must be invertible");
     let prod = m.mul_mat4(&inv);
-    for c in 0..4 {
-        for r in 0..4 {
+    for (c, col) in prod.cols.iter().enumerate() {
+        for (r, &val) in col.iter().enumerate() {
             let expected = if c == r { 1.0 } else { 0.0 };
             assert!(
-                (prod.cols[c][r] - expected).abs() < 1e-4,
+                (val - expected).abs() < 1e-4,
                 "mismatch at ({}, {}): {}",
                 c,
                 r,
-                prod.cols[c][r]
+                val
             );
         }
     }

@@ -61,13 +61,12 @@ impl Default for SoftwareRenderer {
 impl SoftwareRenderer {
     pub fn new() -> Self {
         let atlas = build_font_atlas_rgba8();
-        let mut textures = Vec::new();
-        textures.push(Some(SwTexture {
+        let textures = alloc::vec![Some(SwTexture {
             width: FONT_ATLAS_WIDTH,
             height: FONT_ATLAS_HEIGHT,
             format: TextureFormat::Rgba8,
             data: atlas,
-        }));
+        })];
         Self {
             width: 0,
             height: 0,
