@@ -11,7 +11,7 @@ fn main() {
     use raysab3d_core::scene::{
         Camera3D, Scene, Transform3D, Window3D, WindowEvent, WindowFlags, WindowId,
     };
-    use raysab3d_core::ui::UiTheme;
+    use raysab3d_core::ui::{ToastLevel, ToastManager, UiTheme};
     use raysab3d_win32::{GlRenderer, Win32App};
 
     fn quat_from_y_angle(rad: f32) -> Quat {
@@ -202,11 +202,21 @@ fn main() {
         Transform3D::new(layouts[3].0, layouts[3].1, Vec3::ONE),
         layouts[3].2,
     ));
+    let notes_layout = (
+        Vec3::new(0.0, 0.92, -0.35),
+        quat_from_y_angle(0.0),
+        Vec2::new(340.0, 290.0),
+    );
+    let win_notes = scene.add_window(Window3D::new(
+        "Not Defteri",
+        Transform3D::new(notes_layout.0, notes_layout.1, Vec3::ONE),
+        notes_layout.2,
+    ));
 
     let mut dock_win = Window3D::new(
         "Dock",
         Transform3D::new(Vec3::new(0.0, -1.08, 0.25), quat_from_y_angle(0.0), Vec3::ONE),
-        Vec2::new(780.0, 56.0),
+        Vec2::new(960.0, 56.0),
     );
     dock_win.flags = WindowFlags::VISIBLE;
     let win_dock = scene.add_window(dock_win);
@@ -214,6 +224,13 @@ fn main() {
     let mut extra_windows: Vec<WindowId> = Vec::new();
     let mut draw_list = DrawList3D::new();
     let mut frame_count: u64 = 0;
+
+    let mut toasts = ToastManager::new();
+    toasts.push(
+        "raysab3d Win32 Masaüstü hazır (F11: Tam Ekran)",
+        ToastLevel::Success,
+        4.0,
+    );
 
     let mut auto_orbit = false;
     let mut camera_dist: f32 = 4.6;
@@ -242,6 +259,11 @@ fn main() {
         "Yardım için 'help' yazın.".to_string(),
     ];
     let mut selected_log: Option<usize> = None;
+
+    let mut notes_text = String::from(
+        "raysab3d Not Defteri\nWin32 + WGL OpenGL 3.3\nF11: Tam Ekran\nSağ tık: Bağlam menüsü",
+    );
+    let mut notes_active = false;
 
     let mut sys_tab: usize = 0;
     let mut fps_history: Vec<f32> = vec![60.0; 16];
@@ -308,10 +330,12 @@ fn main() {
             if let WindowEvent::Closed(id) = wev {
                 scene.remove_window(id);
                 extra_windows.retain(|&eid| eid != id);
+                toasts.push("Pencere kapatıldı", ToastLevel::Warn, 2.5);
             }
         }
 
         scene.update(dt);
+        toasts.update(dt);
 
         let elapsed = start_time.elapsed().as_secs_f32();
         if auto_orbit {
@@ -329,14 +353,23 @@ fn main() {
             prev_camera_dist = camera_dist;
         }
 
+        #[derive(Clone, Copy)]
+        enum LayoutAction {
+            Arc,
+            Tile,
+            Cascade,
+        }
+
         let mut reset_camera_requested = false;
         let mut reset_windows_requested = false;
         let mut quit_requested = false;
         let mut spawn_requested = false;
+        let mut layout_requested: Option<LayoutAction> = None;
         let mut dock_focus: Option<WindowId> = None;
         let mut pending_cd: Option<PathBuf> = None;
         let mut refresh_fm = false;
         let mut pending_cmd: Option<String> = None;
+        let mut notes_toast: Option<(&'static str, ToastLevel)> = None;
 
         let dock_items: Vec<(WindowId, String, bool)> = scene
             .windows
@@ -417,6 +450,14 @@ fn main() {
                 if sys_tab == 0 {
                     ui.panel("Win32 Telemetri", |ui| {
                         ui.label(&format!("Kare: {frame_count}  FPS: {fps:.1}"));
+                        ui.progress_bar(
+                            (fps / 144.0).clamp(0.0, 1.0),
+                            &format!("FPS: {fps:.0}/144"),
+                        );
+                        ui.progress_bar(
+                            ((dt * 1000.0) / 33.3).clamp(0.0, 1.0),
+                            &format!("Kare: {:.1} ms", dt * 1000.0),
+                        );
                         ui.sparkline("FPS", &fps_history, 0.0, 144.0);
                         ui.sparkline("Kare Süresi (ms)", &frame_ms_history, 0.0, 50.0);
                     });
@@ -450,10 +491,32 @@ fn main() {
                     }
                     ui.end_row();
                 });
+            } else if id == win_notes {
+                ui.panel("Not Defteri", |ui| {
+                    ui.text_area(175.0, &mut notes_text, &mut notes_active);
+                    ui.begin_row();
+                    if ui.button("Kaydet") {
+                        notes_toast = Some(("Not kaydedildi", ToastLevel::Success));
+                    }
+                    if ui.button("Temizle") {
+                        notes_text.clear();
+                        notes_toast = Some(("Not defteri temizlendi", ToastLevel::Info));
+                    }
+                    ui.end_row();
+                });
             } else if id == win_dock {
                 ui.begin_row();
                 if ui.button("+ Yeni") {
                     spawn_requested = true;
+                }
+                if ui.button("3D Yay") {
+                    layout_requested = Some(LayoutAction::Arc);
+                }
+                if ui.button("Izgara") {
+                    layout_requested = Some(LayoutAction::Tile);
+                }
+                if ui.button("Kademe") {
+                    layout_requested = Some(LayoutAction::Cascade);
                 }
                 for (wid, title, minimized) in &dock_items {
                     let label = if *minimized {
@@ -466,6 +529,7 @@ fn main() {
                     }
                 }
                 ui.end_row();
+                ui.render_toasts(&toasts);
             } else if extra_windows.contains(&id) {
                 ui.panel("Yeni Pencere", |ui| {
                     ui.label("Windows 3D pencere!");
@@ -477,6 +541,18 @@ fn main() {
                 ui.context_menu(ctx_menu_pos, &mut ctx_menu_open, |ui| {
                     if ui.list_item("+ Yeni Pencere", false) {
                         spawn_requested = true;
+                        close_ctx_menu = true;
+                    }
+                    if ui.list_item("3D Yay Düzeni", false) {
+                        layout_requested = Some(LayoutAction::Arc);
+                        close_ctx_menu = true;
+                    }
+                    if ui.list_item("Izgara Düzeni", false) {
+                        layout_requested = Some(LayoutAction::Tile);
+                        close_ctx_menu = true;
+                    }
+                    if ui.list_item("Kademe Düzeni", false) {
+                        layout_requested = Some(LayoutAction::Cascade);
                         close_ctx_menu = true;
                     }
                     if ui.list_item("Pencereleri Sıfırla", false) {
@@ -500,6 +576,16 @@ fn main() {
         if prev_theme_idx != theme_idx {
             prev_theme_idx = theme_idx;
             apply_theme_preset(theme_idx, &mut scene.theme, &mut bg);
+            let name = match theme_idx {
+                0 => "Koyu Uzay",
+                1 => "Okyanus",
+                _ => "Neon",
+            };
+            toasts.push(format!("Tema değiştirildi: {name}"), ToastLevel::Info, 2.5);
+        }
+
+        if let Some((msg, level)) = notes_toast {
+            toasts.push(msg, level, 2.5);
         }
 
         if let Some(new_dir) = pending_cd {
@@ -511,10 +597,12 @@ fn main() {
         } else if refresh_fm {
             fm_entries = read_dir_entries(&fm_dir);
             fm_status = format!("{} öğe", fm_entries.len());
+            toasts.push("Dosya listesi yenilendi", ToastLevel::Info, 2.0);
         }
 
         if let Some(cmd) = pending_cmd {
             run_safe_win_command(&cmd, &fm_dir, &mut cmd_log);
+            toasts.push(format!("Komut çalıştırıldı: {cmd}"), ToastLevel::Info, 2.5);
         }
 
         if let Some(wid) = dock_focus {
@@ -532,16 +620,51 @@ fn main() {
                 Vec2::new(260.0, 170.0),
             ));
             extra_windows.push(new_id);
+            toasts.push(
+                format!("Pencere #{idx} oluşturuldu"),
+                ToastLevel::Success,
+                2.5,
+            );
+        }
+        if let Some(action) = layout_requested {
+            if let Some(dock) = scene.get_window_mut(win_dock) {
+                dock.flags = WindowFlags::NONE;
+            }
+            match action {
+                LayoutAction::Arc => {
+                    scene.arrange_arc_3d(4.1, 1.45);
+                    toasts.push("3D Yay düzeni uygulandı", ToastLevel::Info, 2.5);
+                }
+                LayoutAction::Tile => {
+                    scene.tile_windows();
+                    toasts.push("Izgara düzeni uygulandı", ToastLevel::Info, 2.5);
+                }
+                LayoutAction::Cascade => {
+                    scene.cascade_windows();
+                    toasts.push("Kademe düzeni uygulandı", ToastLevel::Info, 2.5);
+                }
+            }
+            if let Some(dock) = scene.get_window_mut(win_dock) {
+                dock.flags = WindowFlags::VISIBLE;
+            }
         }
         if reset_windows_requested {
-            let targets = [win_files, win_term, win_sys, win_theme];
-            for (wid, (pos, rot, size)) in targets.iter().zip(layouts.iter()) {
+            let targets = [win_files, win_term, win_sys, win_theme, win_notes];
+            let all_layouts = [
+                layouts[0],
+                layouts[1],
+                layouts[2],
+                layouts[3],
+                notes_layout,
+            ];
+            for (wid, (pos, rot, size)) in targets.iter().zip(all_layouts.iter()) {
                 if let Some(w) = scene.get_window_mut(*wid) {
                     w.transform = Transform3D::new(*pos, *rot, Vec3::ONE);
                     w.logical_size = *size;
                     w.flags = WindowFlags::default();
                 }
             }
+            toasts.push("Pencereler sıfırlandı", ToastLevel::Info, 2.5);
         }
         if reset_camera_requested {
             camera_dist = 4.6;
@@ -549,6 +672,7 @@ fn main() {
             auto_orbit = false;
             scene.camera.position = Vec3::new(0.0, 0.15, 4.6);
             scene.camera.target = Vec3::ZERO;
+            toasts.push("Kamera sıfırlandı", ToastLevel::Info, 2.0);
         }
         if quit_requested {
             app.request_close();

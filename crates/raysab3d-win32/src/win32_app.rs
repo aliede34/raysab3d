@@ -14,6 +14,7 @@ type HINSTANCE = *mut c_void;
 type HICON = *mut c_void;
 type HCURSOR = *mut c_void;
 type HBRUSH = *mut c_void;
+type HMONITOR = *mut c_void;
 type LRESULT = isize;
 type WPARAM = usize;
 type LPARAM = isize;
@@ -32,6 +33,7 @@ const IDC_ARROW: usize = 32512;
 const WM_DESTROY: u32 = 0x0002;
 const WM_SIZE: u32 = 0x0005;
 const WM_CLOSE: u32 = 0x0010;
+const WM_GETMINMAXINFO: u32 = 0x0024;
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_KEYUP: u32 = 0x0101;
 const WM_CHAR: u32 = 0x0102;
@@ -44,7 +46,17 @@ const WM_MBUTTONDOWN: u32 = 0x0207;
 const WM_MBUTTONUP: u32 = 0x0208;
 const WM_MOUSEWHEEL: u32 = 0x020A;
 
+const VK_F11: u32 = 0x7A;
+const GWL_STYLE: i32 = -16;
 const GWLP_USERDATA: i32 = -21;
+const MONITOR_DEFAULTTONEAREST: u32 = 0x00000002;
+const SWP_NOSIZE: u32 = 0x0001;
+const SWP_NOMOVE: u32 = 0x0002;
+const SWP_NOZORDER: u32 = 0x0004;
+const SWP_FRAMECHANGED: u32 = 0x0020;
+const SWP_NOOWNERZORDER: u32 = 0x0200;
+const MIN_WINDOW_WIDTH: i32 = 320;
+const MIN_WINDOW_HEIGHT: i32 = 240;
 
 const PFD_DRAW_TO_WINDOW: u32 = 0x00000004;
 const PFD_SUPPORT_OPENGL: u32 = 0x00000020;
@@ -74,6 +86,7 @@ struct WNDCLASSEXW {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct POINT {
     x: i32,
     y: i32,
@@ -90,11 +103,40 @@ struct MSG {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct RECT {
     left: i32,
     top: i32,
     right: i32,
     bottom: i32,
+}
+
+#[repr(C)]
+struct MINMAXINFO {
+    pt_reserved: POINT,
+    pt_max_size: POINT,
+    pt_max_position: POINT,
+    pt_min_track_size: POINT,
+    pt_max_track_size: POINT,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct WINDOWPLACEMENT {
+    length: u32,
+    flags: u32,
+    show_cmd: u32,
+    pt_min_position: POINT,
+    pt_max_position: POINT,
+    rc_normal_position: RECT,
+}
+
+#[repr(C)]
+struct MONITORINFO {
+    cb_size: u32,
+    rc_monitor: RECT,
+    rc_work: RECT,
+    dw_flags: u32,
 }
 
 #[repr(C)]
@@ -136,6 +178,7 @@ extern "system" {
 
 #[link(name = "user32")]
 extern "system" {
+    fn SetProcessDPIAware() -> BOOL;
     fn RegisterClassExW(lpwcx: *const WNDCLASSEXW) -> ATOM;
     fn CreateWindowExW(
         dw_ex_style: u32,
@@ -166,8 +209,23 @@ extern "system" {
     fn DestroyWindow(hwnd: HWND) -> BOOL;
     fn AdjustWindowRect(lp_rect: *mut RECT, dw_style: u32, b_menu: BOOL) -> BOOL;
     fn LoadCursorW(h_instance: HINSTANCE, lp_cursor_name: *const u16) -> HCURSOR;
+    fn GetWindowLongW(hwnd: HWND, n_index: i32) -> i32;
+    fn SetWindowLongW(hwnd: HWND, n_index: i32, dw_new_long: i32) -> i32;
     fn SetWindowLongPtrW(hwnd: HWND, n_index: i32, dw_new_long: isize) -> isize;
     fn GetWindowLongPtrW(hwnd: HWND, n_index: i32) -> isize;
+    fn GetWindowPlacement(hwnd: HWND, lpwndpl: *mut WINDOWPLACEMENT) -> BOOL;
+    fn SetWindowPlacement(hwnd: HWND, lpwndpl: *const WINDOWPLACEMENT) -> BOOL;
+    fn MonitorFromWindow(hwnd: HWND, dw_flags: u32) -> HMONITOR;
+    fn GetMonitorInfoW(h_monitor: HMONITOR, lpmi: *mut MONITORINFO) -> BOOL;
+    fn SetWindowPos(
+        hwnd: HWND,
+        h_wnd_insert_after: HWND,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        u_flags: u32,
+    ) -> BOOL;
     fn GetKeyState(n_virt_key: i32) -> i16;
 }
 
@@ -195,6 +253,9 @@ struct SharedState {
     width: u32,
     height: u32,
     should_close: bool,
+    is_fullscreen: bool,
+    saved_style: i32,
+    saved_placement: WINDOWPLACEMENT,
 }
 
 pub struct Win32App {
@@ -207,6 +268,7 @@ pub struct Win32App {
 impl Win32App {
     pub fn new(title: &str, width: u32, height: u32) -> Result<(Self, glow::Context), String> {
         unsafe {
+            SetProcessDPIAware();
             let h_instance = GetModuleHandleW(ptr::null());
             let class_name = to_wide("Raysab3dWin32Class");
             let window_title = to_wide(title);
@@ -241,6 +303,9 @@ impl Win32App {
                 width: width.max(1),
                 height: height.max(1),
                 should_close: false,
+                is_fullscreen: false,
+                saved_style: style as i32,
+                saved_placement: std::mem::zeroed(),
             }));
 
             let hwnd = CreateWindowExW(
@@ -399,6 +464,16 @@ impl Win32App {
             SwapBuffers(self.hdc);
         }
     }
+
+    pub fn is_fullscreen(&self) -> bool {
+        self.state.borrow().is_fullscreen
+    }
+
+    pub fn toggle_fullscreen(&mut self) {
+        unsafe {
+            toggle_fullscreen_hwnd(self.hwnd, &self.state);
+        }
+    }
 }
 
 impl Drop for Win32App {
@@ -419,6 +494,56 @@ impl Drop for Win32App {
     }
 }
 
+unsafe fn toggle_fullscreen_hwnd(hwnd: HWND, state: &RefCell<SharedState>) {
+    let was_fullscreen = state.borrow().is_fullscreen;
+    if !was_fullscreen {
+        let mut placement: WINDOWPLACEMENT = std::mem::zeroed();
+        placement.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+        GetWindowPlacement(hwnd, &mut placement);
+        let style = GetWindowLongW(hwnd, GWL_STYLE);
+
+        {
+            let mut s = state.borrow_mut();
+            s.saved_style = style;
+            s.saved_placement = placement;
+            s.is_fullscreen = true;
+        }
+
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cb_size = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(monitor, &mut mi) != 0 {
+            SetWindowLongW(hwnd, GWL_STYLE, style & !(WS_OVERLAPPEDWINDOW as i32));
+            SetWindowPos(
+                hwnd,
+                ptr::null_mut(),
+                mi.rc_monitor.left,
+                mi.rc_monitor.top,
+                mi.rc_monitor.right - mi.rc_monitor.left,
+                mi.rc_monitor.bottom - mi.rc_monitor.top,
+                SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+            );
+        }
+    } else {
+        let (saved_style, saved_placement) = {
+            let mut s = state.borrow_mut();
+            s.is_fullscreen = false;
+            (s.saved_style, s.saved_placement)
+        };
+        SetWindowLongW(hwnd, GWL_STYLE, saved_style);
+        SetWindowPlacement(hwnd, &saved_placement);
+        SetWindowPos(
+            hwnd,
+            ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+        );
+    }
+}
+
 unsafe fn current_modifiers() -> raysab3d_core::input::Modifiers {
     let shift = (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
     let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
@@ -432,6 +557,13 @@ unsafe extern "system" fn wnd_proc(
     w_param: WPARAM,
     l_param: LPARAM,
 ) -> LRESULT {
+    if msg == WM_GETMINMAXINFO && l_param != 0 {
+        let mmi = &mut *(l_param as *mut MINMAXINFO);
+        mmi.pt_min_track_size.x = mmi.pt_min_track_size.x.max(MIN_WINDOW_WIDTH);
+        mmi.pt_min_track_size.y = mmi.pt_min_track_size.y.max(MIN_WINDOW_HEIGHT);
+        return 0;
+    }
+
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<SharedState>;
     if !ptr.is_null() {
         let state = &*ptr;
@@ -485,7 +617,12 @@ unsafe extern "system" fn wnd_proc(
                 return 0;
             }
             WM_KEYDOWN | WM_KEYUP => {
-                let key = translate_vk(w_param as u32);
+                let vk = w_param as u32;
+                if msg == WM_KEYDOWN && vk == VK_F11 && (l_param & (1 << 30)) == 0 {
+                    toggle_fullscreen_hwnd(hwnd, state);
+                    return 0;
+                }
+                let key = translate_vk(vk);
                 let modifiers = current_modifiers();
                 state.borrow_mut().events.push(InputEvent::Key {
                     key,
