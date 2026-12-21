@@ -1,7 +1,9 @@
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 use crate::font::{glyph_uv, WHITE_UV};
-use crate::math::Vec2;
+use crate::input::KeyCode;
+use crate::math::{Mat4, Quat, Vec2, Vec3};
 use crate::render::TextureId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -21,6 +23,15 @@ impl Rect {
     #[inline]
     pub fn contains(&self, p: Vec2) -> bool {
         p.x >= self.x && p.x <= self.x + self.w && p.y >= self.y && p.y <= self.y + self.h
+    }
+
+    #[inline]
+    pub fn intersect(&self, other: Rect) -> Rect {
+        let x0 = self.x.max(other.x);
+        let y0 = self.y.max(other.y);
+        let x1 = (self.x + self.w).min(other.x + other.w);
+        let y1 = (self.y + self.h).min(other.y + other.h);
+        Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
     }
 }
 
@@ -42,6 +53,14 @@ pub struct UiTheme {
     pub slider_fill: [u8; 4],
     pub slider_knob: [u8; 4],
     pub separator: [u8; 4],
+    pub input_bg: [u8; 4],
+    pub input_border: [u8; 4],
+    pub input_focused_border: [u8; 4],
+    pub shadow_color: [u8; 4],
+    pub close_btn_bg: [u8; 4],
+    pub close_btn_hover: [u8; 4],
+    pub minimize_btn_bg: [u8; 4],
+    pub accent: [u8; 4],
     pub padding: f32,
     pub spacing: f32,
     pub font_scale: f32,
@@ -50,7 +69,7 @@ pub struct UiTheme {
 impl Default for UiTheme {
     fn default() -> Self {
         Self {
-            window_bg: [28, 32, 42, 235],
+            window_bg: [28, 32, 42, 238],
             window_border: [70, 82, 108, 255],
             title_bar_bg: [42, 48, 64, 255],
             title_bar_focused_bg: [58, 92, 150, 255],
@@ -66,6 +85,14 @@ impl Default for UiTheme {
             slider_fill: [72, 145, 230, 255],
             slider_knob: [220, 232, 250, 255],
             separator: [70, 80, 100, 200],
+            input_bg: [20, 24, 33, 255],
+            input_border: [68, 78, 100, 255],
+            input_focused_border: [96, 175, 255, 255],
+            shadow_color: [6, 8, 14, 90],
+            close_btn_bg: [160, 60, 70, 255],
+            close_btn_hover: [215, 72, 84, 255],
+            minimize_btn_bg: [72, 82, 106, 255],
+            accent: [86, 162, 255, 255],
             padding: 10.0,
             spacing: 6.0,
             font_scale: 1.5,
@@ -80,11 +107,22 @@ pub struct Quad2D {
     pub color: [u8; 4],
     pub texture: TextureId,
     pub layer: u16,
+    pub clip_rect: Option<Rect>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tri2D {
+    pub p: [[f32; 2]; 3],
+    pub z: [f32; 3],
+    pub color: [u8; 4],
+    pub layer: u16,
+    pub clip_rect: Option<Rect>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct DrawList2D {
     pub quads: Vec<Quad2D>,
+    pub tris: Vec<Tri2D>,
 }
 
 impl DrawList2D {
@@ -93,6 +131,16 @@ impl DrawList2D {
     }
 
     pub fn push_solid(&mut self, rect: Rect, color: [u8; 4], layer: u16) {
+        self.push_solid_clipped(rect, color, layer, None);
+    }
+
+    pub fn push_solid_clipped(
+        &mut self,
+        rect: Rect,
+        color: [u8; 4],
+        layer: u16,
+        clip_rect: Option<Rect>,
+    ) {
         if rect.w <= 0.0 || rect.h <= 0.0 {
             return;
         }
@@ -102,10 +150,24 @@ impl DrawList2D {
             color,
             texture: TextureId::FONT_ATLAS,
             layer,
+            clip_rect,
         });
     }
 
     pub fn push_text(&mut self, x: f32, y: f32, scale: f32, text: &str, color: [u8; 4], layer: u16) {
+        self.push_text_clipped(x, y, scale, text, color, layer, None);
+    }
+
+    pub fn push_text_clipped(
+        &mut self,
+        x: f32,
+        y: f32,
+        scale: f32,
+        text: &str,
+        color: [u8; 4],
+        layer: u16,
+        clip_rect: Option<Rect>,
+    ) {
         let char_w = 8.0 * scale;
         let char_h = 8.0 * scale;
         let mut cx = x;
@@ -118,6 +180,7 @@ impl DrawList2D {
                     color,
                     texture: TextureId::FONT_ATLAS,
                     layer,
+                    clip_rect,
                 });
             }
             cx += char_w;
@@ -132,12 +195,17 @@ pub struct UiContext {
     pointer_pos: Option<Vec2>,
     pointer_down: bool,
     pointer_just_pressed: bool,
+    scroll_delta: Vec2,
+    typed_chars: Vec<char>,
+    pressed_keys: Vec<KeyCode>,
+    window_focused: bool,
     cursor: Vec2,
     origin_x: f32,
     max_width: f32,
     in_row: bool,
     row_max_height: f32,
     layer: u16,
+    clip_stack: Vec<Rect>,
 }
 
 impl UiContext {
@@ -157,25 +225,86 @@ impl UiContext {
             pointer_pos,
             pointer_down,
             pointer_just_pressed,
+            scroll_delta: Vec2::ZERO,
+            typed_chars: Vec::new(),
+            pressed_keys: Vec::new(),
+            window_focused: true,
             cursor: Vec2::new(pad, pad),
             origin_x: pad,
             max_width,
             in_row: false,
             row_max_height: 0.0,
             layer: 1,
+            clip_stack: Vec::new(),
         }
+    }
+
+    pub fn set_input_extras(
+        &mut self,
+        scroll_delta: Vec2,
+        typed_chars: &[char],
+        pressed_keys: &[KeyCode],
+        window_focused: bool,
+    ) {
+        self.scroll_delta = scroll_delta;
+        self.typed_chars.clear();
+        self.typed_chars.extend_from_slice(typed_chars);
+        self.pressed_keys.clear();
+        self.pressed_keys.extend_from_slice(pressed_keys);
+        self.window_focused = window_focused;
     }
 
     pub fn set_cursor_y(&mut self, y: f32) {
         self.cursor.y = y;
     }
 
+    pub fn cursor_pos(&self) -> Vec2 {
+        self.cursor
+    }
+
+    fn current_clip(&self) -> Option<Rect> {
+        self.clip_stack.last().copied()
+    }
+
+    pub fn push_clip(&mut self, rect: Rect) {
+        let clipped = match self.current_clip() {
+            Some(prev) => prev.intersect(rect),
+            None => rect,
+        };
+        self.clip_stack.push(clipped);
+    }
+
+    pub fn pop_clip(&mut self) {
+        self.clip_stack.pop();
+    }
+
     pub fn draw_window_chrome(&mut self, title: &str, focused: bool, decorated: bool) {
+        self.draw_window_chrome_ex(title, focused, decorated, false, false);
+    }
+
+    pub fn draw_window_chrome_ex(
+        &mut self,
+        title: &str,
+        focused: bool,
+        decorated: bool,
+        closable: bool,
+        resizable: bool,
+    ) {
         let bg = self.theme.window_bg;
-        let border = self.theme.window_border;
+        let border = if focused {
+            self.theme.accent
+        } else {
+            self.theme.window_border
+        };
+
+        // Subtle drop shadow behind the window
+        let sh = self.theme.shadow_color;
+        self.draw_list
+            .push_solid(Rect::new(4.0, 5.0, self.size.x, self.size.y), sh, 0);
+
         self.draw_list
             .push_solid(Rect::new(0.0, 0.0, self.size.x, self.size.y), bg, 0);
-        // Subtle 1px border
+        // Subtle 1.5px border
         self.draw_list.push_solid(Rect::new(0.0, 0.0, self.size.x, 1.5), border, 1);
         self.draw_list
             .push_solid(Rect::new(0.0, self.size.y - 1.5, self.size.x, 1.5), border, 1);
@@ -200,7 +329,65 @@ impl UiContext {
                 self.theme.title_text,
                 2,
             );
+
+            if closable && self.size.x >= 70.0 {
+                // Close button [X] at top-right: [size.x - 24, 4, 20, 20]
+                let close_rect = Rect::new(self.size.x - 24.0, 4.0, 20.0, 20.0);
+                let close_hover = self.is_hovered(close_rect);
+                let close_col = if close_hover {
+                    self.theme.close_btn_hover
+                } else {
+                    self.theme.close_btn_bg
+                };
+                self.draw_list.push_solid(close_rect, close_col, 2);
+                self.draw_list.push_text(
+                    close_rect.x + 5.0,
+                    close_rect.y + 5.0,
+                    1.2,
+                    "X",
+                    self.theme.title_text,
+                    3,
+                );
+
+                // Minimize button [_] next to close: [size.x - 48, 4, 20, 20]
+                let min_rect = Rect::new(self.size.x - 48.0, 4.0, 20.0, 20.0);
+                let min_hover = self.is_hovered(min_rect);
+                let min_col = if min_hover {
+                    self.theme.button_hover
+                } else {
+                    self.theme.minimize_btn_bg
+                };
+                self.draw_list.push_solid(min_rect, min_col, 2);
+                self.draw_list.push_text(
+                    min_rect.x + 5.0,
+                    min_rect.y + 5.0,
+                    1.2,
+                    "_",
+                    self.theme.title_text,
+                    3,
+                );
+            }
+
             self.cursor.y = title_h + self.theme.padding;
+        }
+
+        if resizable && self.size.x >= 20.0 && self.size.y >= 20.0 {
+            let grip = Rect::new(self.size.x - 14.0, self.size.y - 14.0, 12.0, 12.0);
+            let grip_col = if self.is_hovered(grip) {
+                self.theme.accent
+            } else {
+                self.theme.window_border
+            };
+            self.draw_list.push_solid(
+                Rect::new(self.size.x - 12.0, self.size.y - 4.0, 10.0, 2.0),
+                grip_col,
+                3,
+            );
+            self.draw_list.push_solid(
+                Rect::new(self.size.x - 4.0, self.size.y - 12.0, 2.0, 10.0),
+                grip_col,
+                3,
+            );
         }
     }
 
@@ -218,7 +405,10 @@ impl UiContext {
     }
 
     fn is_hovered(&self, rect: Rect) -> bool {
-        self.pointer_pos.map_or(false, |p| rect.contains(p))
+        let in_clip = self.current_clip().map_or(true, |c| {
+            self.pointer_pos.map_or(false, |p| c.contains(p))
+        });
+        in_clip && self.pointer_pos.map_or(false, |p| rect.contains(p))
     }
 
     pub fn begin_row(&mut self) {
@@ -237,7 +427,8 @@ impl UiContext {
 
     pub fn separator(&mut self) {
         let rect = self.alloc_rect(self.max_width, 2.0);
-        self.draw_list.push_solid(rect, self.theme.separator, self.layer);
+        self.draw_list
+            .push_solid_clipped(rect, self.theme.separator, self.layer, self.current_clip());
     }
 
     pub fn label(&mut self, text: &str) {
@@ -249,13 +440,14 @@ impl UiContext {
             self.max_width
         };
         let rect = self.alloc_rect(w, char_h + 4.0);
-        self.draw_list.push_text(
+        self.draw_list.push_text_clipped(
             rect.x,
             rect.y + 2.0,
             self.theme.font_scale,
             text,
             self.theme.text,
             self.layer + 1,
+            self.current_clip(),
         );
     }
 
@@ -279,14 +471,45 @@ impl UiContext {
             self.theme.button_bg
         };
 
-        self.draw_list.push_solid(rect, color, self.layer);
-        self.draw_list.push_text(
+        let clip = self.current_clip();
+        self.draw_list.push_solid_clipped(rect, color, self.layer, clip);
+        self.draw_list.push_text_clipped(
             rect.x + (rect.w - text_w) * 0.5,
             rect.y + (rect.h - char_h) * 0.5,
             self.theme.font_scale,
             text,
             self.theme.text,
             self.layer + 1,
+            clip,
+        );
+        clicked
+    }
+
+    pub fn list_item(&mut self, text: &str, selected: bool) -> bool {
+        let char_h = 8.0 * self.theme.font_scale;
+        let h = char_h + 8.0;
+        let rect = self.alloc_rect(self.max_width.max(40.0), h);
+        let hovered = self.is_hovered(rect);
+        let clicked = hovered && self.pointer_just_pressed;
+        let bg = if selected {
+            self.theme.button_active
+        } else if hovered {
+            self.theme.button_hover
+        } else {
+            [0, 0, 0, 0]
+        };
+        let clip = self.current_clip();
+        if bg[3] > 0 {
+            self.draw_list.push_solid_clipped(rect, bg, self.layer, clip);
+        }
+        self.draw_list.push_text_clipped(
+            rect.x + 6.0,
+            rect.y + (rect.h - char_h) * 0.5,
+            self.theme.font_scale,
+            text,
+            self.theme.text,
+            self.layer + 1,
+            clip,
         );
         clicked
     }
@@ -310,7 +533,8 @@ impl UiContext {
         } else {
             self.theme.checkbox_bg
         };
-        self.draw_list.push_solid(box_rect, bg, self.layer);
+        let clip = self.current_clip();
+        self.draw_list.push_solid_clipped(box_rect, bg, self.layer, clip);
 
         if *checked {
             let inner = Rect::new(
@@ -320,16 +544,17 @@ impl UiContext {
                 (box_rect.h - 6.0).max(2.0),
             );
             self.draw_list
-                .push_solid(inner, self.theme.checkbox_check, self.layer + 1);
+                .push_solid_clipped(inner, self.theme.checkbox_check, self.layer + 1, clip);
         }
 
-        self.draw_list.push_text(
+        self.draw_list.push_text_clipped(
             rect.x + box_size + 8.0,
             rect.y + (rect.h - char_h) * 0.5,
             self.theme.font_scale,
             text,
             self.theme.text,
             self.layer + 1,
+            clip,
         );
         toggled
     }
@@ -363,20 +588,200 @@ impl UiContext {
             0.0
         };
 
+        let clip = self.current_clip();
         let bar_rect = Rect::new(rect.x, rect.y + 6.0, rect.w, 6.0);
         self.draw_list
-            .push_solid(bar_rect, self.theme.slider_track, self.layer);
+            .push_solid_clipped(bar_rect, self.theme.slider_track, self.layer, clip);
 
         let fill_rect = Rect::new(rect.x, rect.y + 6.0, rect.w * norm, 6.0);
         self.draw_list
-            .push_solid(fill_rect, self.theme.slider_fill, self.layer + 1);
+            .push_solid_clipped(fill_rect, self.theme.slider_fill, self.layer + 1, clip);
 
         let knob_x = (rect.x + rect.w * norm - 4.0).clamp(rect.x, rect.x + rect.w - 8.0);
         let knob_rect = Rect::new(knob_x, rect.y + 2.0, 8.0, 14.0);
         self.draw_list
-            .push_solid(knob_rect, self.theme.slider_knob, self.layer + 2);
+            .push_solid_clipped(knob_rect, self.theme.slider_knob, self.layer + 2, clip);
 
         changed
+    }
+
+    /// Single-line text input widget. Returns `true` when Enter is pressed while active.
+    pub fn text_input(&mut self, placeholder: &str, text: &mut String, active: &mut bool) -> bool {
+        let char_h = 8.0 * self.theme.font_scale;
+        let h = char_h + 12.0;
+        let w = self.max_width.max(60.0);
+        let rect = self.alloc_rect(w, h);
+
+        let hovered = self.is_hovered(rect);
+        if self.pointer_just_pressed {
+            *active = hovered;
+        }
+        if !self.window_focused {
+            *active = false;
+        }
+
+        let mut submitted = false;
+        if *active {
+            for &ch in &self.typed_chars {
+                if !ch.is_control() {
+                    text.push(ch);
+                }
+            }
+            for &key in &self.pressed_keys {
+                match key {
+                    KeyCode::Backspace => {
+                        text.pop();
+                    }
+                    KeyCode::Space => {
+                        if !self.typed_chars.contains(&' ') {
+                            text.push(' ');
+                        }
+                    }
+                    KeyCode::Enter => {
+                        submitted = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let clip = self.current_clip();
+        let border_col = if *active {
+            self.theme.input_focused_border
+        } else {
+            self.theme.input_border
+        };
+        self.draw_list
+            .push_solid_clipped(rect, border_col, self.layer, clip);
+        let inner = Rect::new(rect.x + 1.5, rect.y + 1.5, (rect.w - 3.0).max(0.0), (rect.h - 3.0).max(0.0));
+        self.draw_list
+            .push_solid_clipped(inner, self.theme.input_bg, self.layer + 1, clip);
+
+        self.push_clip(inner);
+        let inner_clip = self.current_clip();
+        let display = if text.is_empty() && !*active {
+            placeholder
+        } else {
+            text.as_str()
+        };
+        let text_col = if text.is_empty() && !*active {
+            [130, 140, 160, 200]
+        } else {
+            self.theme.text
+        };
+        let tx = inner.x + 6.0;
+        let ty = inner.y + (inner.h - char_h) * 0.5;
+        self.draw_list.push_text_clipped(
+            tx,
+            ty,
+            self.theme.font_scale,
+            display,
+            text_col,
+            self.layer + 2,
+            inner_clip,
+        );
+        if *active {
+            let caret_x = tx + text.chars().count() as f32 * (8.0 * self.theme.font_scale);
+            self.draw_list.push_solid_clipped(
+                Rect::new(caret_x, ty - 1.0, 2.0, char_h + 2.0),
+                self.theme.accent,
+                self.layer + 3,
+                inner_clip,
+            );
+        }
+        self.pop_clip();
+
+        submitted
+    }
+
+    /// Scrollable container with vertical wheel scrolling and `clip_rect` clipping.
+    pub fn scroll_area(&mut self, height: f32, scroll_y: &mut f32, f: impl FnOnce(&mut UiContext)) {
+        let w = self.max_width.max(40.0);
+        let h = height.max(20.0);
+        let area_rect = self.alloc_rect(w, h);
+
+        if self.is_hovered(area_rect) && self.scroll_delta.y.abs() > 0.0 {
+            *scroll_y -= self.scroll_delta.y * 24.0;
+        }
+        if *scroll_y < 0.0 {
+            *scroll_y = 0.0;
+        }
+
+        let clip = self.current_clip();
+        self.draw_list
+            .push_solid_clipped(area_rect, self.theme.input_bg, self.layer, clip);
+
+        let prev_origin_x = self.origin_x;
+        let prev_cursor = self.cursor;
+        let prev_max_w = self.max_width;
+        let prev_layer = self.layer;
+
+        self.push_clip(area_rect);
+        self.origin_x = area_rect.x + 4.0;
+        self.cursor = Vec2::new(self.origin_x, area_rect.y + 4.0 - *scroll_y);
+        self.max_width = (area_rect.w - 14.0).max(0.0);
+        self.layer += 1;
+
+        f(self);
+
+        let content_h = (self.cursor.y + *scroll_y) - area_rect.y;
+        let max_scroll = (content_h - area_rect.h + 4.0).max(0.0);
+        if *scroll_y > max_scroll {
+            *scroll_y = max_scroll;
+        }
+
+        self.pop_clip();
+
+        // Scrollbar thumb
+        if max_scroll > 0.0 {
+            let track = Rect::new(area_rect.x + area_rect.w - 6.0, area_rect.y + 2.0, 4.0, area_rect.h - 4.0);
+            let thumb_ratio = (area_rect.h / content_h).clamp(0.1, 1.0);
+            let thumb_h = (track.h * thumb_ratio).max(12.0);
+            let scroll_ratio = (*scroll_y / max_scroll).clamp(0.0, 1.0);
+            let thumb_y = track.y + (track.h - thumb_h) * scroll_ratio;
+            self.draw_list.push_solid_clipped(
+                Rect::new(track.x, thumb_y, track.w, thumb_h),
+                self.theme.accent,
+                self.layer + 1,
+                clip,
+            );
+        }
+
+        self.origin_x = prev_origin_x;
+        self.cursor = prev_cursor;
+        self.max_width = prev_max_w;
+        self.layer = prev_layer;
+    }
+
+    /// Embedded 3D viewport widget inside a UI panel.
+    pub fn viewport_3d(
+        &mut self,
+        height: f32,
+        yaw: f32,
+        pitch: f32,
+        bg: [u8; 4],
+        f: impl FnOnce(&mut Viewport3D),
+    ) {
+        let w = self.max_width.max(40.0);
+        let h = height.max(40.0);
+        let rect = self.alloc_rect(w, h);
+        let clip = self.current_clip();
+
+        self.draw_list.push_solid_clipped(rect, bg, self.layer, clip);
+
+        self.push_clip(rect);
+        let vp_clip = self.current_clip();
+        let mut vp = Viewport3D {
+            rect,
+            yaw,
+            pitch,
+            layer: self.layer + 1,
+            clip_rect: vp_clip,
+            tris: Vec::new(),
+        };
+        f(&mut vp);
+        self.draw_list.tris.extend(vp.tris);
+        self.pop_clip();
     }
 
     pub fn panel(&mut self, title: &str, f: impl FnOnce(&mut UiContext)) {
@@ -384,8 +789,12 @@ impl UiContext {
         let panel_x = self.origin_x;
         let panel_w = self.max_width;
         let bg_idx = self.draw_list.quads.len();
-        self.draw_list
-            .push_solid(Rect::new(panel_x, start_y, panel_w, 1.0), self.theme.panel_bg, self.layer);
+        self.draw_list.push_solid_clipped(
+            Rect::new(panel_x, start_y, panel_w, 1.0),
+            self.theme.panel_bg,
+            self.layer,
+            self.current_clip(),
+        );
 
         let prev_origin_x = self.origin_x;
         let prev_max_w = self.max_width;
@@ -412,3 +821,76 @@ impl UiContext {
         self.layer = prev_layer;
     }
 }
+
+/// Helper for projecting 3D triangles inside `UiContext::viewport_3d`.
+pub struct Viewport3D {
+    rect: Rect,
+    yaw: f32,
+    pitch: f32,
+    layer: u16,
+    clip_rect: Option<Rect>,
+    tris: Vec<Tri2D>,
+}
+
+impl Viewport3D {
+    pub fn push_triangle(&mut self, p0: Vec3, p1: Vec3, p2: Vec3, color: [u8; 4]) {
+        let rot_y = Quat::from_axis_angle(Vec3::Y, self.yaw);
+        let rot_x = Quat::from_axis_angle(Vec3::X, self.pitch);
+        let rot = rot_y.mul_quat(rot_x);
+
+        let proj = |p: Vec3| -> Option<([f32; 2], f32)> {
+            let rp = rot.mul_vec3(p);
+            let z = rp.z + 3.0;
+            if z <= 0.1 {
+                return None;
+            }
+            let scale = (self.rect.w.min(self.rect.h) * 0.65) / z;
+            let sx = self.rect.x + self.rect.w * 0.5 + rp.x * scale;
+            let sy = self.rect.y + self.rect.h * 0.5 - rp.y * scale;
+            Some(([sx, sy], z))
+        };
+
+        if let (Some((a, za)), Some((b, zb)), Some((c, zc))) = (proj(p0), proj(p1), proj(p2)) {
+            // Simple screen-space backface cull
+            let cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            if cross <= 0.0 {
+                return;
+            }
+            self.tris.push(Tri2D {
+                p: [a, b, c],
+                z: [za, zb, zc],
+                color,
+                layer: self.layer,
+                clip_rect: self.clip_rect,
+            });
+        }
+    }
+
+    pub fn push_shaded_cube(&mut self, half: f32) {
+        let v = [
+            Vec3::new(-half, -half, half),
+            Vec3::new(half, -half, half),
+            Vec3::new(half, half, half),
+            Vec3::new(-half, half, half),
+            Vec3::new(-half, -half, -half),
+            Vec3::new(half, -half, -half),
+            Vec3::new(half, half, -half),
+            Vec3::new(-half, half, -half),
+        ];
+        let faces: [([usize; 4], [u8; 4]); 6] = [
+            ([0, 1, 2, 3], [86, 162, 255, 255]),  // Front
+            ([5, 4, 7, 6], [64, 120, 210, 255]),  // Back
+            ([4, 0, 3, 7], [110, 210, 175, 255]), // Left
+            ([1, 5, 6, 2], [240, 165, 85, 255]),  // Right
+            ([3, 2, 6, 7], [220, 232, 250, 255]), // Top
+            ([4, 5, 1, 0], [50, 65, 95, 255]),    // Bottom
+        ];
+        for (idx, col) in faces {
+            self.push_triangle(v[idx[0]], v[idx[1]], v[idx[2]], col);
+            self.push_triangle(v[idx[0]], v[idx[2]], v[idx[3]], col);
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn _keep_mat4_import(_: Mat4) {}

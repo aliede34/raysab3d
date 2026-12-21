@@ -14,6 +14,9 @@ pub enum KeyCode {
     Enter,
     Space,
     Backspace,
+    Delete,
+    Home,
+    End,
     Tab,
     Left,
     Right,
@@ -56,6 +59,7 @@ pub struct InputState {
     pub scroll_delta: Vec2,
     pub modifiers: Modifiers,
     pub typed_chars: Vec<char>,
+    pub pressed_keys: Vec<KeyCode>,
     pub viewport: (u32, u32),
 }
 
@@ -64,7 +68,7 @@ impl InputState {
         Self::default()
     }
 
-    /// Resets per-frame transient flags (deltas, just-pressed/released, typed_chars).
+    /// Resets per-frame transient flags (deltas, just-pressed/released, typed_chars, pressed_keys).
     pub fn begin_frame(&mut self) {
         self.pointer_delta = Vec2::ZERO;
         self.left_pressed = false;
@@ -75,6 +79,7 @@ impl InputState {
         self.middle_released = false;
         self.scroll_delta = Vec2::ZERO;
         self.typed_chars.clear();
+        self.pressed_keys.clear();
     }
 
     pub fn apply_event(&mut self, event: &InputEvent) {
@@ -113,8 +118,11 @@ impl InputState {
             InputEvent::Scroll { dx, dy } => {
                 self.scroll_delta = self.scroll_delta + Vec2::new(dx, dy);
             }
-            InputEvent::Key { modifiers, .. } => {
+            InputEvent::Key { key, pressed, modifiers } => {
                 self.modifiers = modifiers;
+                if pressed {
+                    self.pressed_keys.push(key);
+                }
             }
             InputEvent::Char(ch) => {
                 self.typed_chars.push(ch);

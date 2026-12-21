@@ -224,3 +224,77 @@ fn software_renderer_edge_cases_and_zbuffer() {
     renderer.update_texture(tex_id, 1, 1, &[40, 50, 60, 255]);
     renderer.destroy_texture(tex_id);
 }
+
+#[test]
+fn turkish_glyphs_have_distinct_uvs() {
+    let chars = ['ç', 'Ç', 'ğ', 'Ğ', 'ı', 'İ', 'ö', 'Ö', 'ş', 'Ş', 'ü', 'Ü'];
+    let q_uv = glyph_uv('?');
+    for ch in chars {
+        let uv = glyph_uv(ch);
+        assert_ne!(uv, q_uv, "character '{}' fell back to '?'", ch);
+        assert!(uv[0] < uv[2] && uv[1] < uv[3]);
+    }
+}
+
+#[test]
+fn text_input_scroll_area_and_viewport_3d_render() {
+    let cam = Camera3D::default();
+    let mut scene = Scene::new(cam);
+    let win = scene.add_window(Window3D::new(
+        "Türkçe Pencere",
+        Transform3D::from_position(Vec3::ZERO),
+        Vec2::new(400.0, 320.0),
+    ));
+
+    scene.handle_event(&InputEvent::Char('a'), (800, 600));
+    scene.handle_event(&InputEvent::Char('ş'), (800, 600));
+    scene.handle_event(&InputEvent::Scroll { dx: 0.0, dy: -1.0 }, (800, 600));
+
+    let mut text = String::new();
+    let mut active = true;
+    let mut scroll_y = 0.0f32;
+    let mut draw_list = DrawList3D::new();
+
+    scene.render_windows((800, 600), &mut draw_list, |id, ui| {
+        if id == win {
+            let _ = ui.text_input("Komut...", &mut text, &mut active);
+            ui.scroll_area(80.0, &mut scroll_y, |ui| {
+                for i in 0..10 {
+                    let _ = ui.list_item(&format!("Öğe {i}"), i == 0);
+                }
+            });
+            ui.viewport_3d(90.0, 0.4, 0.3, [15, 20, 30, 255], |vp| {
+                vp.push_shaded_cube(0.8);
+            });
+        }
+    });
+
+    assert_eq!(text, "aş");
+    assert!(draw_list.commands.iter().any(|c| c.clip_rect.is_some()));
+    assert!(!draw_list.vertices.is_empty());
+}
+
+#[test]
+fn window_minimize_restore_and_focus_anim() {
+    let mut scene = Scene::new(Camera3D::default());
+    let w1 = scene.add_window(Window3D::new(
+        "W1",
+        Transform3D::from_position(Vec3::ZERO),
+        Vec2::new(300.0, 200.0),
+    ));
+    scene.update(0.5);
+    assert!(scene.get_window(w1).unwrap().focus_anim > 0.5);
+
+    scene.toggle_minimize(w1);
+    let mut draw_list = DrawList3D::new();
+    scene.render_windows((800, 600), &mut draw_list, |_id, ui| {
+        ui.label("Hidden");
+    });
+    assert!(draw_list.vertices.is_empty());
+
+    scene.focus_window(w1);
+    scene.render_windows((800, 600), &mut draw_list, |_id, ui| {
+        ui.label("Visible");
+    });
+    assert!(!draw_list.vertices.is_empty());
+}

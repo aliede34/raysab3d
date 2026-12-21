@@ -9,10 +9,38 @@ pub const GLYPH_HEIGHT: u32 = 8;
 /// UV coordinate pointing to the center of the solid white pixel at (0, 0).
 pub const WHITE_UV: [f32; 2] = [0.5 / FONT_ATLAS_WIDTH as f32, 0.5 / FONT_ATLAS_HEIGHT as f32];
 
-/// Returns `[u0, v0, u1, v1]` in normalized texture coordinates for an ASCII character.
+fn char_to_slot(ch: char) -> u32 {
+    match ch {
+        'ç' => 1,
+        'Ç' => 2,
+        'ğ' => 3,
+        'Ğ' => 4,
+        'ı' => 5,
+        'İ' => 6,
+        'ö' => 7,
+        'Ö' => 8,
+        'ş' => 9,
+        'Ş' => 10,
+        'ü' => 11,
+        'Ü' => 12,
+        '•' => 13,
+        '─' => 14,
+        '▼' => 15,
+        '▶' => 16,
+        _ => {
+            let code = if ch.is_ascii() { ch as u32 } else { b'?' as u32 };
+            if (32..=126).contains(&code) {
+                code
+            } else {
+                b'?' as u32
+            }
+        }
+    }
+}
+
+/// Returns `[u0, v0, u1, v1]` in normalized texture coordinates for an ASCII or Turkish UTF-8 character.
 pub fn glyph_uv(ch: char) -> [f32; 4] {
-    let code = if ch.is_ascii() { ch as u32 } else { b'?' as u32 };
-    let idx = if (32..=126).contains(&code) { code } else { b'?' as u32 };
+    let idx = char_to_slot(ch);
     let col = idx % 16;
     let row = idx / 16;
     let u0 = (col * GLYPH_WIDTH) as f32 / FONT_ATLAS_WIDTH as f32;
@@ -22,8 +50,8 @@ pub fn glyph_uv(ch: char) -> [f32; 4] {
     [u0, v0, u1, v1]
 }
 
-/// Builds a 128x64 RGBA8 font atlas where cell 0 (top-left 8x8) is solid white `[255, 255, 255, 255]`
-/// and ASCII 32..=126 are rendered as white pixels on transparent black `[255, 255, 255, 255]` / `[0, 0, 0, 0]`.
+/// Builds a 128x64 RGBA8 font atlas where cell 0 (top-left 8x8) is solid white `[255, 255, 255, 255]`,
+/// cells 1..=16 hold Turkish UTF-8 & UI symbol glyphs, and cells 32..=126 hold ASCII.
 pub fn build_font_atlas_rgba8() -> Vec<u8> {
     let mut data = vec![0u8; (FONT_ATLAS_WIDTH * FONT_ATLAS_HEIGHT * 4) as usize];
 
@@ -38,10 +66,10 @@ pub fn build_font_atlas_rgba8() -> Vec<u8> {
         }
     }
 
-    for code in 32u32..=126u32 {
-        let bitmap = glyph_bitmap(code as u8);
-        let col = code % 16;
-        let row = code / 16;
+    for slot in (1u32..=16u32).chain(32u32..=126u32) {
+        let bitmap = glyph_bitmap(slot as u8);
+        let col = slot % 16;
+        let row = slot / 16;
         let base_x = col * GLYPH_WIDTH;
         let base_y = row * GLYPH_HEIGHT;
 
@@ -63,9 +91,26 @@ pub fn build_font_atlas_rgba8() -> Vec<u8> {
     data
 }
 
-/// 8x8 monochrome bitmap for ASCII 32..=126 (MSB = leftmost pixel).
+/// 8x8 monochrome bitmap for slots 1..=16 and ASCII 32..=126 (MSB = leftmost pixel).
 fn glyph_bitmap(ascii: u8) -> [u8; 8] {
     match ascii {
+        // Turkish UTF-8 glyphs
+        1 => [0x00, 0x7C, 0xC6, 0xC0, 0xC6, 0x7C, 0x18, 0x30], // ç
+        2 => [0x7C, 0xC6, 0xC0, 0xC0, 0xC6, 0x7C, 0x18, 0x30], // Ç
+        3 => [0x38, 0x00, 0x7E, 0xC6, 0x7E, 0x06, 0x7C, 0x00], // ğ
+        4 => [0x38, 0x00, 0x7C, 0xC0, 0xCE, 0xC6, 0x7E, 0x00], // Ğ
+        5 => [0x00, 0x00, 0x38, 0x18, 0x18, 0x18, 0x3C, 0x00], // ı
+        6 => [0x18, 0x00, 0x3C, 0x18, 0x18, 0x18, 0x3C, 0x00], // İ
+        7 => [0x6C, 0x00, 0x7C, 0xC6, 0xC6, 0xC6, 0x7C, 0x00], // ö
+        8 => [0x6C, 0x00, 0x7C, 0xC6, 0xC6, 0xC6, 0x7C, 0x00], // Ö
+        9 => [0x00, 0x7E, 0xC0, 0x7C, 0x06, 0xFC, 0x18, 0x30], // ş
+        10 => [0x7C, 0xC0, 0x7C, 0x06, 0xC6, 0x7C, 0x18, 0x30], // Ş
+        11 => [0x6C, 0x00, 0xC6, 0xC6, 0xC6, 0xC6, 0x7E, 0x00], // ü
+        12 => [0x6C, 0x00, 0xC6, 0xC6, 0xC6, 0xC6, 0x7C, 0x00], // Ü
+        13 => [0x00, 0x00, 0x38, 0x7C, 0x7C, 0x38, 0x00, 0x00], // •
+        14 => [0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00], // ─
+        15 => [0x00, 0x00, 0xFE, 0x7C, 0x38, 0x10, 0x00, 0x00], // ▼
+        16 => [0x00, 0x30, 0x38, 0x3C, 0x38, 0x30, 0x00, 0x00], // ▶
         b' ' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
         b'!' => [0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x18, 0x00],
         b'"' => [0x6C, 0x6C, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00],

@@ -142,6 +142,13 @@ impl Transform3D {
 pub struct WindowId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowEvent {
+    Closed(WindowId),
+    Minimized(WindowId),
+    Restored(WindowId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowFlags(pub u32);
 
 impl WindowFlags {
@@ -150,6 +157,8 @@ impl WindowFlags {
     pub const DRAGGABLE: Self = Self(1 << 1);
     pub const RESIZABLE: Self = Self(1 << 2);
     pub const DECORATED: Self = Self(1 << 3);
+    pub const CLOSABLE: Self = Self(1 << 4);
+    pub const MINIMIZED: Self = Self(1 << 5);
 
     #[inline]
     pub const fn contains(self, other: Self) -> bool {
@@ -159,7 +168,7 @@ impl WindowFlags {
 
 impl Default for WindowFlags {
     fn default() -> Self {
-        Self::VISIBLE | Self::DRAGGABLE | Self::DECORATED
+        Self::VISIBLE | Self::DRAGGABLE | Self::DECORATED | Self::RESIZABLE | Self::CLOSABLE
     }
 }
 
@@ -187,6 +196,7 @@ pub struct Window3D {
     pub logical_size: Vec2,
     pub flags: WindowFlags,
     pub z_bias: f32,
+    pub focus_anim: f32,
 }
 
 impl Window3D {
@@ -198,6 +208,7 @@ impl Window3D {
             logical_size,
             flags: WindowFlags::default(),
             z_bias: 0.0,
+            focus_anim: 0.0,
         }
     }
 
@@ -209,12 +220,13 @@ impl Window3D {
     }
 
     pub fn raycast(&self, ray: &Ray) -> Option<RayHit> {
-        if !self.flags.contains(WindowFlags::VISIBLE) {
+        if !self.flags.contains(WindowFlags::VISIBLE) || self.flags.contains(WindowFlags::MINIMIZED) {
             return None;
         }
         let half = self.world_half_size();
+        let center = self.transform.position + self.transform.normal() * (self.focus_anim * 0.12);
         ray.intersect_quad(
-            self.transform.position,
+            center,
             self.transform.right(),
             self.transform.up(),
             half,
@@ -232,8 +244,12 @@ pub struct Scene {
     pub theme: UiTheme,
     next_window_id: u32,
     dragging_window: Option<WindowId>,
+    resizing_window: Option<WindowId>,
+    resize_start_local: Vec2,
+    resize_start_size: Vec2,
     drag_distance: f32,
     drag_offset: Vec3,
+    pending_events: Vec<WindowEvent>,
 }
 
 impl Scene {
@@ -248,9 +264,33 @@ impl Scene {
             theme: UiTheme::default(),
             next_window_id: 1,
             dragging_window: None,
+            resizing_window: None,
+            resize_start_local: Vec2::ZERO,
+            resize_start_size: Vec2::ZERO,
             drag_distance: 0.0,
             drag_offset: Vec3::ZERO,
+            pending_events: Vec::new(),
         }
+    }
+
+    pub fn begin_frame(&mut self) {
+        self.input.begin_frame();
+    }
+
+    pub fn update(&mut self, dt: f32) {
+        let rate = (dt * 12.0).clamp(0.0, 1.0);
+        for w in &mut self.windows {
+            let target = if self.focused_window == Some(w.id) && !w.flags.contains(WindowFlags::MINIMIZED) {
+                1.0
+            } else {
+                0.0
+            };
+            w.focus_anim += (target - w.focus_anim) * rate;
+        }
+    }
+
+    pub fn take_window_events(&mut self) -> Vec<WindowEvent> {
+        core::mem::take(&mut self.pending_events)
     }
 
     pub fn add_window(&mut self, mut window: Window3D) -> WindowId {
@@ -262,6 +302,43 @@ impl Scene {
             self.focused_window = Some(id);
         }
         id
+    }
+
+    pub fn remove_window(&mut self, id: WindowId) {
+        self.windows.retain(|w| w.id != id);
+        if self.focused_window == Some(id) {
+            self.focused_window = self.windows.last().map(|w| w.id);
+        }
+        if self.hovered_window == Some(id) {
+            self.hovered_window = None;
+            self.hovered_local_pos = None;
+        }
+    }
+
+    pub fn focus_window(&mut self, id: WindowId) {
+        if let Some(w) = self.get_window_mut(id) {
+            if w.flags.contains(WindowFlags::MINIMIZED) {
+                w.flags.0 &= !WindowFlags::MINIMIZED.0;
+                self.pending_events.push(WindowEvent::Restored(id));
+            }
+            self.focused_window = Some(id);
+        }
+    }
+
+    pub fn toggle_minimize(&mut self, id: WindowId) {
+        if let Some(w) = self.get_window_mut(id) {
+            if w.flags.contains(WindowFlags::MINIMIZED) {
+                w.flags.0 &= !WindowFlags::MINIMIZED.0;
+                self.focused_window = Some(id);
+                self.pending_events.push(WindowEvent::Restored(id));
+            } else {
+                w.flags.0 |= WindowFlags::MINIMIZED.0;
+                if self.focused_window == Some(id) {
+                    self.focused_window = None;
+                }
+                self.pending_events.push(WindowEvent::Minimized(id));
+            }
+        }
     }
 
     pub fn get_window(&self, id: WindowId) -> Option<&Window3D> {
@@ -295,7 +372,36 @@ impl Scene {
 
         match *event {
             InputEvent::PointerMove { x, y } => {
-                if let Some(drag_id) = self.dragging_window {
+                if let Some(resize_id) = self.resizing_window {
+                    if let Some(ray) = self.camera.screen_to_ray(x, y, viewport) {
+                        let start_local = self.resize_start_local;
+                        let start_size = self.resize_start_size;
+                        if let Some(w) = self.get_window_mut(resize_id) {
+                            let center = w.transform.position + w.transform.normal() * (w.focus_anim * 0.12);
+                            let right = w.transform.right();
+                            let up = w.transform.up();
+                            let normal = w.transform.normal();
+                            let denom = ray.dir.dot(normal);
+                            if denom.abs() > 1e-6 {
+                                let t = (center - ray.origin).dot(normal) / denom;
+                                if t > 0.0 {
+                                    let p = ray.point_at(t);
+                                    let rel = p - center;
+                                    let half = Vec2::new(
+                                        start_size.x * LOGICAL_TO_WORLD_SCALE * 0.5 * w.transform.scale.x,
+                                        start_size.y * LOGICAL_TO_WORLD_SCALE * 0.5 * w.transform.scale.y,
+                                    );
+                                    let u = (rel.dot(right) / half.x.max(1e-5) + 1.0) * 0.5;
+                                    let v = (1.0 - rel.dot(up) / half.y.max(1e-5)) * 0.5;
+                                    let cur_local = Vec2::new(u * start_size.x, v * start_size.y);
+                                    let delta = cur_local - start_local;
+                                    w.logical_size.x = (start_size.x + delta.x).max(160.0);
+                                    w.logical_size.y = (start_size.y + delta.y).max(120.0);
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(drag_id) = self.dragging_window {
                     if let Some(ray) = self.camera.screen_to_ray(x, y, viewport) {
                         let new_hit = ray.point_at(self.drag_distance);
                         let offset = self.drag_offset;
@@ -315,6 +421,53 @@ impl Scene {
                 if let Some(hit_id) = self.hovered_window {
                     self.focused_window = Some(hit_id);
                     if let Some(local) = self.hovered_local_pos {
+                        let mut close_clicked = false;
+                        let mut min_clicked = false;
+                        let mut resize_start: Option<Vec2> = None;
+
+                        if let Some(w) = self.get_window(hit_id) {
+                            let decorated = w.flags.contains(WindowFlags::DECORATED);
+                            let closable = w.flags.contains(WindowFlags::CLOSABLE);
+                            if decorated && closable && w.logical_size.x >= 70.0 {
+                                if local.x >= w.logical_size.x - 24.0
+                                    && local.x <= w.logical_size.x - 4.0
+                                    && local.y >= 4.0
+                                    && local.y <= 24.0
+                                {
+                                    close_clicked = true;
+                                } else if local.x >= w.logical_size.x - 48.0
+                                    && local.x <= w.logical_size.x - 28.0
+                                    && local.y >= 4.0
+                                    && local.y <= 24.0
+                                {
+                                    min_clicked = true;
+                                }
+                            }
+                            if !close_clicked
+                                && !min_clicked
+                                && w.flags.contains(WindowFlags::RESIZABLE)
+                                && local.x >= w.logical_size.x - 16.0
+                                && local.y >= w.logical_size.y - 16.0
+                            {
+                                resize_start = Some(w.logical_size);
+                            }
+                        }
+
+                        if close_clicked {
+                            self.pending_events.push(WindowEvent::Closed(hit_id));
+                            return;
+                        }
+                        if min_clicked {
+                            self.toggle_minimize(hit_id);
+                            return;
+                        }
+                        if let Some(start_sz) = resize_start {
+                            self.resizing_window = Some(hit_id);
+                            self.resize_start_local = local;
+                            self.resize_start_size = start_sz;
+                            return;
+                        }
+
                         let drag_info = self.get_window(hit_id).and_then(|w| {
                             if w.flags.contains(WindowFlags::DRAGGABLE)
                                 && w.flags.contains(WindowFlags::DECORATED)
@@ -343,6 +496,7 @@ impl Scene {
                 pressed: false,
             } => {
                 self.dragging_window = None;
+                self.resizing_window = None;
             }
             _ => {}
         }
@@ -380,7 +534,9 @@ impl Scene {
         let vp = self.camera.view_proj_matrix(viewport);
 
         for window in &self.windows {
-            if !window.flags.contains(WindowFlags::VISIBLE) {
+            if !window.flags.contains(WindowFlags::VISIBLE)
+                || window.flags.contains(WindowFlags::MINIMIZED)
+            {
                 continue;
             }
             if window.logical_size.x <= 0.0 || window.logical_size.y <= 0.0 {
@@ -402,15 +558,55 @@ impl Scene {
             );
 
             let focused = self.focused_window == Some(window.id);
+            ui.set_input_extras(
+                self.input.scroll_delta,
+                &self.input.typed_chars,
+                &self.input.pressed_keys,
+                focused,
+            );
+
             let decorated = window.flags.contains(WindowFlags::DECORATED);
-            ui.draw_window_chrome(&window.title, focused, decorated);
+            let closable = window.flags.contains(WindowFlags::CLOSABLE);
+            let resizable = window.flags.contains(WindowFlags::RESIZABLE);
+            ui.draw_window_chrome_ex(&window.title, focused, decorated, closable, resizable);
             ui_fn(window.id, &mut ui);
 
             let half = window.world_half_size();
             let right = window.transform.right();
             let up = window.transform.up();
             let normal = window.transform.normal();
-            let center = window.transform.position;
+            let center = window.transform.position + normal * (window.focus_anim * 0.12);
+
+            let project_clip = |clip: Option<crate::ui::Rect>| -> Option<[f32; 4]> {
+                let r = clip?;
+                let cu0 = (r.x / window.logical_size.x) * 2.0 - 1.0;
+                let cu1 = ((r.x + r.w) / window.logical_size.x) * 2.0 - 1.0;
+                let cv0 = 1.0 - (r.y / window.logical_size.y) * 2.0;
+                let cv1 = 1.0 - ((r.y + r.h) / window.logical_size.y) * 2.0;
+                let corners = [
+                    center + right * (cu0 * half.x) + up * (cv0 * half.y),
+                    center + right * (cu1 * half.x) + up * (cv0 * half.y),
+                    center + right * (cu1 * half.x) + up * (cv1 * half.y),
+                    center + right * (cu0 * half.x) + up * (cv1 * half.y),
+                ];
+                let mut min_x = f32::MAX;
+                let mut min_y = f32::MAX;
+                let mut max_x = f32::MIN;
+                let mut max_y = f32::MIN;
+                for p in corners {
+                    let c = vp.mul_vec4(p.extend(1.0));
+                    if c.w <= 0.001 {
+                        return None;
+                    }
+                    let sx = (c.x / c.w * 0.5 + 0.5) * viewport.0 as f32;
+                    let sy = (0.5 - c.y / c.w * 0.5) * viewport.1 as f32;
+                    min_x = min_x.min(sx);
+                    min_y = min_y.min(sy);
+                    max_x = max_x.max(sx);
+                    max_y = max_y.max(sy);
+                }
+                Some([min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0)])
+            };
 
             for quad in &ui.draw_list.quads {
                 let u0 = (quad.rect.x / window.logical_size.x) * 2.0 - 1.0;
@@ -441,14 +637,45 @@ impl Scene {
                 let ndc3 = [c3.x / c3.w, c3.y / c3.w, c3.z / c3.w];
 
                 let [tu0, tv0, tu1, tv1] = quad.uv;
+                let screen_clip = project_clip(quad.clip_rect);
                 draw_list.push_quad(
                     quad.texture,
-                    None,
+                    screen_clip,
                     Vertex3D::new(ndc0, [tu0, tv0], quad.color),
                     Vertex3D::new(ndc1, [tu1, tv0], quad.color),
                     Vertex3D::new(ndc2, [tu1, tv1], quad.color),
                     Vertex3D::new(ndc3, [tu0, tv1], quad.color),
                 );
+            }
+
+            // Project embedded Viewport3D triangles onto the window surface
+            for tri in &ui.draw_list.tris {
+                let mut ndc = [[0.0f32; 3]; 3];
+                let mut valid = true;
+                for i in 0..3 {
+                    let u = (tri.p[i][0] / window.logical_size.x) * 2.0 - 1.0;
+                    let v = 1.0 - (tri.p[i][1] / window.logical_size.y) * 2.0;
+                    let depth_bump = (4.0 - tri.z[i]).clamp(-0.5, 1.5) * 0.0002;
+                    let z_off = normal * (tri.layer as f32 * 0.0005 + depth_bump);
+                    let p = center + right * (u * half.x) + up * (v * half.y) + z_off;
+                    let c = vp.mul_vec4(p.extend(1.0));
+                    if c.w <= 0.001 {
+                        valid = false;
+                        break;
+                    }
+                    ndc[i] = [c.x / c.w, c.y / c.w, c.z / c.w];
+                }
+                if valid {
+                    let screen_clip = project_clip(tri.clip_rect);
+                    let wuv = crate::font::WHITE_UV;
+                    draw_list.push_triangle(
+                        crate::render::TextureId::FONT_ATLAS,
+                        screen_clip,
+                        Vertex3D::new(ndc[0], wuv, tri.color),
+                        Vertex3D::new(ndc[1], wuv, tri.color),
+                        Vertex3D::new(ndc[2], wuv, tri.color),
+                    );
+                }
             }
         }
     }

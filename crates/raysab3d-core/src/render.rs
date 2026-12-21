@@ -98,6 +98,41 @@ impl DrawList3D {
             clip_rect,
         });
     }
+
+    pub fn push_triangle(
+        &mut self,
+        texture: TextureId,
+        clip_rect: Option<[f32; 4]>,
+        v0: Vertex3D,
+        v1: Vertex3D,
+        v2: Vertex3D,
+    ) {
+        let base_vertex = self.vertices.len() as u32;
+        let index_offset = self.indices.len() as u32;
+
+        self.vertices.push(v0);
+        self.vertices.push(v1);
+        self.vertices.push(v2);
+
+        self.indices.extend_from_slice(&[base_vertex, base_vertex + 1, base_vertex + 2]);
+
+        if let Some(last) = self.commands.last_mut() {
+            if last.texture == texture
+                && last.clip_rect == clip_rect
+                && last.index_offset + last.index_count == index_offset
+            {
+                last.index_count += 3;
+                return;
+            }
+        }
+
+        self.commands.push(DrawCmd {
+            texture,
+            index_offset,
+            index_count: 3,
+            clip_rect,
+        });
+    }
 }
 
 pub trait Renderer {
