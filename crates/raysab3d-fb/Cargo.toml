@@ -6,3 +6,7 @@ description = "no_std + alloc linear framebuffer adapter for raysab3d"
 
 [dependencies]
 raysab3d-core = { path = "../raysab3d-core" }
+
+[[example]]
+name = "cpu_bench"
+path = "../../examples/cpu_bench.rs"

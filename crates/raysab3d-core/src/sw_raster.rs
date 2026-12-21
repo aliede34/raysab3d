@@ -166,62 +166,180 @@ impl SoftwareRenderer {
             None => return,
         };
 
-        for py in min_y..=max_y {
-            let cy = py as f32 + 0.5;
-            let row_offset = py as usize * self.width as usize;
-            for px in min_x..=max_x {
-                let cx = px as f32 + 0.5;
+        // Incremental barycentric steps per pixel
+        let dw0_dx = (sy2 - sy1) * inv_area;
+        let dw0_dy = (sx1 - sx2) * inv_area;
+        let dw1_dx = (sy0 - sy2) * inv_area;
+        let dw1_dy = (sx2 - sx0) * inv_area;
+        let dw2_dx = (sy1 - sy0) * inv_area;
+        let dw2_dy = (sx0 - sx1) * inv_area;
 
-                let w0 = edge_fn(sx1, sy1, sx2, sy2, cx, cy) * inv_area;
-                let w1 = edge_fn(sx2, sy2, sx0, sy0, cx, cy) * inv_area;
-                let w2 = edge_fn(sx0, sy0, sx1, sy1, cx, cy) * inv_area;
+        let start_x = min_x as f32 + 0.5;
+        let start_y = min_y as f32 + 0.5;
+        let mut row_w0 = edge_fn(sx1, sy1, sx2, sy2, start_x, start_y) * inv_area;
+        let mut row_w1 = edge_fn(sx2, sy2, sx0, sy0, start_x, start_y) * inv_area;
+        let mut row_w2 = edge_fn(sx0, sy0, sx1, sy1, start_x, start_y) * inv_area;
 
-                if w0 < -1e-5 || w1 < -1e-5 || w2 < -1e-5 {
-                    continue;
+        let dz_dx = dw0_dx * sz0 + dw1_dx * sz1 + dw2_dx * sz2;
+
+        let flat_color = v0.color == v1.color && v1.color == v2.color;
+        let flat_uv = (v0.uv[0] - v1.uv[0]).abs() < 1e-6
+            && (v1.uv[0] - v2.uv[0]).abs() < 1e-6
+            && (v0.uv[1] - v1.uv[1]).abs() < 1e-6
+            && (v1.uv[1] - v2.uv[1]).abs() < 1e-6;
+
+        let width_usize = self.width as usize;
+
+        if flat_color && flat_uv {
+            let texel = tex.sample_nearest(v0.uv[0], v0.uv[1]);
+            let sr = ((texel[0] as u32 * v0.color[0] as u32) / 255) as u8;
+            let sg = ((texel[1] as u32 * v0.color[1] as u32) / 255) as u8;
+            let sb = ((texel[2] as u32 * v0.color[2] as u32) / 255) as u8;
+            let sa = (texel[3] as u32 * v0.color[3] as u32) / 255;
+            if sa == 0 {
+                return;
+            }
+
+            if sa >= 255 {
+                let packed = Self::pack_rgba8([sr, sg, sb, 255]);
+                for py in min_y..=max_y {
+                    if let Some((xs, xe)) = scanline_span(
+                        min_x, max_x, row_w0, row_w1, row_w2, dw0_dx, dw1_dx, dw2_dx,
+                    ) {
+                        let dx0 = (xs - min_x) as f32;
+                        let mut z = (row_w0 + dx0 * dw0_dx) * sz0
+                            + (row_w1 + dx0 * dw1_dx) * sz1
+                            + (row_w2 + dx0 * dw2_dx) * sz2;
+                        let row_offset = py as usize * width_usize;
+                        let depth_slice =
+                            &mut self.depth_buffer[row_offset + xs as usize..=row_offset + xe as usize];
+                        let color_slice =
+                            &mut self.color_buffer[row_offset + xs as usize..=row_offset + xe as usize];
+                        for (d, c) in depth_slice.iter_mut().zip(color_slice.iter_mut()) {
+                            if (0.0..=1.0).contains(&z) && z <= *d {
+                                *d = z;
+                                *c = packed;
+                            }
+                            z += dz_dx;
+                        }
+                    }
+                    row_w0 += dw0_dy;
+                    row_w1 += dw1_dy;
+                    row_w2 += dw2_dy;
                 }
-
-                let z = w0 * sz0 + w1 * sz1 + w2 * sz2;
-                if !(0.0..=1.0).contains(&z) {
-                    continue;
-                }
-
-                let idx = row_offset + px as usize;
-                if z > self.depth_buffer[idx] {
-                    continue;
-                }
-
-                let u = w0 * v0.uv[0] + w1 * v1.uv[0] + w2 * v2.uv[0];
-                let v = w0 * v0.uv[1] + w1 * v1.uv[1] + w2 * v2.uv[1];
-                let texel = tex.sample_nearest(u, v);
-
-                let vc_r = w0 * v0.color[0] as f32 + w1 * v1.color[0] as f32 + w2 * v2.color[0] as f32;
-                let vc_g = w0 * v0.color[1] as f32 + w1 * v1.color[1] as f32 + w2 * v2.color[1] as f32;
-                let vc_b = w0 * v0.color[2] as f32 + w1 * v1.color[2] as f32 + w2 * v2.color[2] as f32;
-                let vc_a = w0 * v0.color[3] as f32 + w1 * v1.color[3] as f32 + w2 * v2.color[3] as f32;
-
-                let sr = ((texel[0] as f32 * vc_r) / 255.0) as u32;
-                let sg = ((texel[1] as f32 * vc_g) / 255.0) as u32;
-                let sb = ((texel[2] as f32 * vc_b) / 255.0) as u32;
-                let sa = ((texel[3] as f32 * vc_a) / 255.0) as u32;
-
-                if sa == 0 {
-                    continue;
-                }
-
-                self.depth_buffer[idx] = z;
-
-                if sa >= 255 {
-                    self.color_buffer[idx] = Self::pack_rgba8([sr as u8, sg as u8, sb as u8, 255]);
-                } else {
-                    let dst = Self::unpack_rgba8(self.color_buffer[idx]);
-                    let inv_a = 255 - sa;
-                    let r = ((sr * sa + dst[0] as u32 * inv_a) / 255).min(255) as u8;
-                    let g = ((sg * sa + dst[1] as u32 * inv_a) / 255).min(255) as u8;
-                    let b = ((sb * sa + dst[2] as u32 * inv_a) / 255).min(255) as u8;
-                    let a = (sa + (dst[3] as u32 * inv_a) / 255).min(255) as u8;
-                    self.color_buffer[idx] = Self::pack_rgba8([r, g, b, a]);
+            } else {
+                let inv_a = 255 - sa;
+                let sr_a = sr as u32 * sa;
+                let sg_a = sg as u32 * sa;
+                let sb_a = sb as u32 * sa;
+                for py in min_y..=max_y {
+                    if let Some((xs, xe)) = scanline_span(
+                        min_x, max_x, row_w0, row_w1, row_w2, dw0_dx, dw1_dx, dw2_dx,
+                    ) {
+                        let dx0 = (xs - min_x) as f32;
+                        let mut z = (row_w0 + dx0 * dw0_dx) * sz0
+                            + (row_w1 + dx0 * dw1_dx) * sz1
+                            + (row_w2 + dx0 * dw2_dx) * sz2;
+                        let row_offset = py as usize * width_usize;
+                        let depth_slice =
+                            &mut self.depth_buffer[row_offset + xs as usize..=row_offset + xe as usize];
+                        let color_slice =
+                            &mut self.color_buffer[row_offset + xs as usize..=row_offset + xe as usize];
+                        for (d, c) in depth_slice.iter_mut().zip(color_slice.iter_mut()) {
+                            if (0.0..=1.0).contains(&z) && z <= *d {
+                                *d = z;
+                                let dst = Self::unpack_rgba8(*c);
+                                let r = ((sr_a + dst[0] as u32 * inv_a) / 255).min(255) as u8;
+                                let g = ((sg_a + dst[1] as u32 * inv_a) / 255).min(255) as u8;
+                                let b = ((sb_a + dst[2] as u32 * inv_a) / 255).min(255) as u8;
+                                let a = (sa + (dst[3] as u32 * inv_a) / 255).min(255) as u8;
+                                *c = Self::pack_rgba8([r, g, b, a]);
+                            }
+                            z += dz_dx;
+                        }
+                    }
+                    row_w0 += dw0_dy;
+                    row_w1 += dw1_dy;
+                    row_w2 += dw2_dy;
                 }
             }
+            return;
+        }
+
+        let du_dx = dw0_dx * v0.uv[0] + dw1_dx * v1.uv[0] + dw2_dx * v2.uv[0];
+        let dv_dx = dw0_dx * v0.uv[1] + dw1_dx * v1.uv[1] + dw2_dx * v2.uv[1];
+
+        for py in min_y..=max_y {
+            let row_offset = py as usize * width_usize;
+            let mut w0 = row_w0;
+            let mut w1 = row_w1;
+            let mut w2 = row_w2;
+            let mut z = w0 * sz0 + w1 * sz1 + w2 * sz2;
+            let mut u = w0 * v0.uv[0] + w1 * v1.uv[0] + w2 * v2.uv[0];
+            let mut v = w0 * v0.uv[1] + w1 * v1.uv[1] + w2 * v2.uv[1];
+
+            for px in min_x..=max_x {
+                if w0 >= -1e-5 && w1 >= -1e-5 && w2 >= -1e-5 && (0.0..=1.0).contains(&z) {
+                    let idx = row_offset + px as usize;
+                    if z <= self.depth_buffer[idx] {
+                        let texel = tex.sample_nearest(u, v);
+                        if texel[3] > 0 {
+                            let (sr, sg, sb, sa) = if flat_color {
+                                (
+                                    (texel[0] as u32 * v0.color[0] as u32) / 255,
+                                    (texel[1] as u32 * v0.color[1] as u32) / 255,
+                                    (texel[2] as u32 * v0.color[2] as u32) / 255,
+                                    (texel[3] as u32 * v0.color[3] as u32) / 255,
+                                )
+                            } else {
+                                let vc_r = w0 * v0.color[0] as f32
+                                    + w1 * v1.color[0] as f32
+                                    + w2 * v2.color[0] as f32;
+                                let vc_g = w0 * v0.color[1] as f32
+                                    + w1 * v1.color[1] as f32
+                                    + w2 * v2.color[1] as f32;
+                                let vc_b = w0 * v0.color[2] as f32
+                                    + w1 * v1.color[2] as f32
+                                    + w2 * v2.color[2] as f32;
+                                let vc_a = w0 * v0.color[3] as f32
+                                    + w1 * v1.color[3] as f32
+                                    + w2 * v2.color[3] as f32;
+                                (
+                                    ((texel[0] as f32 * vc_r) / 255.0) as u32,
+                                    ((texel[1] as f32 * vc_g) / 255.0) as u32,
+                                    ((texel[2] as f32 * vc_b) / 255.0) as u32,
+                                    ((texel[3] as f32 * vc_a) / 255.0) as u32,
+                                )
+                            };
+
+                            if sa > 0 {
+                                self.depth_buffer[idx] = z;
+                                if sa >= 255 {
+                                    self.color_buffer[idx] =
+                                        Self::pack_rgba8([sr as u8, sg as u8, sb as u8, 255]);
+                                } else {
+                                    let dst = Self::unpack_rgba8(self.color_buffer[idx]);
+                                    let inv_a = 255 - sa;
+                                    let r = ((sr * sa + dst[0] as u32 * inv_a) / 255).min(255) as u8;
+                                    let g = ((sg * sa + dst[1] as u32 * inv_a) / 255).min(255) as u8;
+                                    let b = ((sb * sa + dst[2] as u32 * inv_a) / 255).min(255) as u8;
+                                    let a = (sa + (dst[3] as u32 * inv_a) / 255).min(255) as u8;
+                                    self.color_buffer[idx] = Self::pack_rgba8([r, g, b, a]);
+                                }
+                            }
+                        }
+                    }
+                }
+                w0 += dw0_dx;
+                w1 += dw1_dx;
+                w2 += dw2_dx;
+                z += dz_dx;
+                u += du_dx;
+                v += dv_dx;
+            }
+            row_w0 += dw0_dy;
+            row_w1 += dw1_dy;
+            row_w2 += dw2_dy;
         }
     }
 }
@@ -229,6 +347,39 @@ impl SoftwareRenderer {
 #[inline]
 fn edge_fn(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
     (cx - ax) * (by - ay) - (cy - ay) * (bx - ax)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn scanline_span(
+    min_x: i32,
+    max_x: i32,
+    w0: f32,
+    w1: f32,
+    w2: f32,
+    dw0: f32,
+    dw1: f32,
+    dw2: f32,
+) -> Option<(i32, i32)> {
+    let mut t_min = 0.0f32;
+    let mut t_max = (max_x - min_x) as f32;
+    const EPS: f32 = 1e-5;
+    for (w, dw) in [(w0, dw0), (w1, dw1), (w2, dw2)] {
+        if dw > 1e-9 {
+            t_min = t_min.max(-(w + EPS) / dw);
+        } else if dw < -1e-9 {
+            t_max = t_max.min(-(w + EPS) / dw);
+        } else if w < -EPS {
+            return None;
+        }
+    }
+    let xs = (min_x + libm::ceilf(t_min) as i32).max(min_x);
+    let xe = (min_x + libm::floorf(t_max) as i32).min(max_x);
+    if xs <= xe {
+        Some((xs, xe))
+    } else {
+        None
+    }
 }
 
 impl Renderer for SoftwareRenderer {
